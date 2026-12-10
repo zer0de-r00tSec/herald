@@ -1,0 +1,15 @@
+services:
+  herald:
+    image: ghcr.io/zer0de-r00tsec/herald:latest
+    # build: .            # alternativ lokal bauen
+    container_name: herald
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    volumes:
+      - ./config:/config
+    environment:
+      - TZ=Europe/Berlin
+      - PUID=1000
+      - PGID=1000
+      # - WEBUI_PASSWORD=geheim   # optionaler Passwortschutz (Benutzer: admin)

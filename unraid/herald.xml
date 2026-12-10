@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>herald</Name>
+  <Repository>ghcr.io/zer0de-r00tsec/herald:latest</Repository>
+  <Registry>https://github.com/zer0de-r00tSec/herald/pkgs/container/herald</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/zer0de-r00tSec/herald/issues</Support>
+  <Project>https://github.com/zer0de-r00tSec/herald</Project>
+  <Overview>Kündigt neue Filme, Folgen und Alben aus ausgewählten Plex-Bibliotheken in Discord, Telegram oder ntfy an. Schlanke WebGUI, keine Datenbank-Einrichtung nötig.</Overview>
+  <Category>MediaServer:Other Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8484]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/zer0de-r00tSec/herald/main/unraid/icon.png</Icon>
+  <Shell>sh</Shell>
+  <Config Name="WebUI-Port" Target="8484" Default="8484" Mode="tcp" Description="Port der Weboberfläche" Type="Port" Display="always" Required="true" Mask="false">8484</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/herald" Mode="rw" Description="Einstellungen und Datenbank" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/herald</Config>
+  <Config Name="WebUI-Passwort" Target="WEBUI_PASSWORD" Default="" Mode="" Description="Optional. Leer = kein Passwort. Benutzername: admin" Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="TZ" Target="TZ" Default="Europe/Berlin" Mode="" Description="Zeitzone" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Log-Level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="DEBUG, INFO, WARNING" Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
+</Container>

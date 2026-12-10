@@ -1,0 +1,108 @@
+"""SQLite: was schon angekündigt wurde, Startpunkte je Bibliothek, Verlauf."""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS announced (
+    rating_key   TEXT PRIMARY KEY,
+    section      TEXT NOT NULL,
+    added_at     INTEGER NOT NULL,
+    announced_at INTEGER NOT NULL,
+    status       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS baselines (
+    section TEXT PRIMARY KEY,
+    ts      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    title   TEXT NOT NULL,
+    library TEXT NOT NULL,
+    status  TEXT NOT NULL,
+    detail  TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+class DB:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    # --- Startpunkte: alles was vor dem Aktivieren einer Bibliothek da war, wird nie gepostet
+    def baseline(self, section: str) -> int | None:
+        with self._lock:
+            row = self.conn.execute("SELECT ts FROM baselines WHERE section=?", (section,)).fetchone()
+        return row["ts"] if row else None
+
+    def ensure_baseline(self, section: str, ts: int | None = None) -> int:
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO baselines(section, ts) VALUES(?, ?)",
+                (section, int(ts if ts is not None else time.time())),
+            )
+            self.conn.commit()
+        return self.baseline(section)  # type: ignore[return-value]
+
+    def drop_baselines_except(self, sections: list[str]) -> None:
+        """Deaktivierte Bibliotheken vergessen: beim erneuten Aktivieren gibt es keinen Rückstau."""
+        with self._lock:
+            if sections:
+                marks = ",".join("?" * len(sections))
+                self.conn.execute(f"DELETE FROM baselines WHERE section NOT IN ({marks})", sections)
+            else:
+                self.conn.execute("DELETE FROM baselines")
+            self.conn.commit()
+
+    # --- angekündigte Einträge
+    def announced_keys(self, keys: list[str]) -> set[str]:
+        if not keys:
+            return set()
+        with self._lock:
+            marks = ",".join("?" * len(keys))
+            rows = self.conn.execute(
+                f"SELECT rating_key FROM announced WHERE rating_key IN ({marks})", keys
+            ).fetchall()
+        return {r["rating_key"] for r in rows}
+
+    def mark(self, items: list[tuple[str, str, int]], status: str) -> None:
+        now = int(time.time())
+        with self._lock:
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO announced(rating_key, section, added_at, announced_at, status) "
+                "VALUES(?, ?, ?, ?, ?)",
+                [(k, s, a, now, status) for k, s, a in items],
+            )
+            # alte Einträge aufräumen, die Tabelle soll klein bleiben
+            self.conn.execute("DELETE FROM announced WHERE announced_at < ?", (now - 180 * 86400,))
+            self.conn.commit()
+
+    # --- Verlauf für die Übersicht
+    def log(self, kind: str, title: str, library: str, status: str, detail: str = "") -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO history(ts, kind, title, library, status, detail) VALUES(?, ?, ?, ?, ?, ?)",
+                (int(time.time()), kind, title, library, status, detail),
+            )
+            self.conn.execute(
+                "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 500)"
+            )
+            self.conn.commit()
+
+    def history(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT ts, kind, title, library, status, detail FROM history ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

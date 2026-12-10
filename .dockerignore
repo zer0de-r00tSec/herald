@@ -1,0 +1,8 @@
+.git
+.github
+config
+__pycache__
+*.pyc
+.venv
+unraid
+contrib

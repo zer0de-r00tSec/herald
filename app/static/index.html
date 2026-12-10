@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herald</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23e5a00d'/><path d='M9 12h4l7-5v18l-7-5H9z' fill='%23111'/></svg>">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><svg class="logo" viewBox="0 0 32 32" width="24" height="24"><rect width="32" height="32" rx="7" fill="#e5a00d"/><path d="M8 13h4l7-5v16l-7-5H8z" fill="#111"/><path d="M22 12.5a5 5 0 0 1 0 7" stroke="#111" stroke-width="2" fill="none" stroke-linecap="round"/></svg> <b id="appname">Herald</b> <small id="version"></small></div>
+  <nav>
+    <button data-tab="overview" class="active">Übersicht</button>
+    <button data-tab="settings">Einstellungen</button>
+    <button data-tab="templates">Vorlagen</button>
+  </nav>
+  <div class="pill" id="statepill"><i></i><span>…</span></div>
+</header>
+
+<main>
+<!-- ============================ Übersicht -->
+<section id="tab-overview" class="tab active">
+  <div class="grid4">
+    <div class="stat"><label>Status</label><b id="st-msg">–</b></div>
+    <div class="stat"><label>Letzte Prüfung</label><b id="st-last">–</b></div>
+    <div class="stat"><label>Nächste Prüfung</label><b id="st-next">–</b></div>
+    <div class="stat"><label>Letzter Fehler</label><b id="st-err" class="muted">keiner</b></div>
+  </div>
+
+  <div class="card row">
+    <button class="primary" id="run">Jetzt prüfen</button>
+    <span class="sep"></span>
+    <select id="preview-lib"></select>
+    <button id="preview">Neuesten Eintrag testweise senden</button>
+  </div>
+
+  <div class="card">
+    <h2>Verlauf</h2>
+    <table>
+      <thead><tr><th>Zeit</th><th>Titel</th><th>Bibliothek</th><th>Status</th></tr></thead>
+      <tbody id="history"><tr><td colspan="4" class="muted">Noch nichts angekündigt.</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============================ Einstellungen -->
+<section id="tab-settings" class="tab">
+  <div class="card">
+    <h2>Plex</h2>
+    <div class="fields">
+      <label>Server-URL<input data-path="plex.url" placeholder="http://192.168.1.10:32400"></label>
+      <label>Token
+        <span class="inline"><input data-path="plex.token" type="password" autocomplete="off">
+        <button class="ghost" data-reveal>👁</button></span>
+      </label>
+    </div>
+    <div class="row">
+      <button id="connect">Verbinden &amp; Bibliotheken laden</button>
+      <span id="plex-info" class="muted"></span>
+      <a class="help" href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank" rel="noopener">Wo finde ich den Token?</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Bibliotheken</h2>
+    <p class="muted small">Nur ausgewählte Bibliotheken werden angekündigt. Beim Aktivieren wird nichts nachgeholt – es zählt nur, was ab dann dazukommt.</p>
+    <div id="libraries" class="libs"><span class="muted">Erst mit Plex verbinden.</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Ziele</h2>
+    <div class="targets">
+      <div class="target">
+        <div class="thead"><label class="switch"><input type="checkbox" data-path="notifiers.discord.enabled"><span></span></label><b>Discord</b>
+          <button class="ghost right" data-test="discord">Test</button></div>
+        <label>Webhook-URL<input data-path="notifiers.discord.webhook" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…"></label>
+      </div>
+      <div class="target">
+        <div class="thead"><label class="switch"><input type="checkbox" data-path="notifiers.telegram.enabled"><span></span></label><b>Telegram</b>
+          <button class="ghost right" data-test="telegram">Test</button></div>
+        <label>Bot-Token<input data-path="notifiers.telegram.token" type="password" autocomplete="off" placeholder="123456:ABC…"></label>
+        <div class="two">
+          <label>Chat-ID<input data-path="notifiers.telegram.chat_id" placeholder="-100…"></label>
+          <label><span>Thema-ID <small class="muted">· optional</small></span><input data-path="notifiers.telegram.thread_id"></label>
+        </div>
+      </div>
+      <div class="target">
+        <div class="thead"><label class="switch"><input type="checkbox" data-path="notifiers.ntfy.enabled"><span></span></label><b>ntfy</b>
+          <button class="ghost right" data-test="ntfy">Test</button></div>
+        <div class="two">
+          <label>Server<input data-path="notifiers.ntfy.url" placeholder="https://ntfy.sh"></label>
+          <label>Topic<input data-path="notifiers.ntfy.topic"></label>
+        </div>
+        <label><span>Token <small class="muted">· optional</small></span><input data-path="notifiers.ntfy.token" type="password" autocomplete="off"></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Ablauf</h2>
+    <div class="fields three">
+      <label>Prüfintervall (Sek.)<input data-path="interval" type="number" min="30" step="30"></label>
+      <label>Wartezeit nach Hinzufügen (Sek.)<input data-path="delay" type="number" min="0" step="30">
+        <small class="muted">Damit Plex Titel &amp; Poster fertig hat.</small></label>
+    </div>
+    <div class="checks">
+      <label><input type="checkbox" data-path="options.poster"> Poster mitschicken</label>
+      <label><input type="checkbox" data-path="options.links"> IMDb/TMDB-Links anhängen</label>
+      <label><input type="checkbox" data-path="options.group_episodes"> Folgen einer Staffel zusammenfassen</label>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ Vorlagen -->
+<section id="tab-templates" class="tab">
+  <p class="muted small">Platzhalter in <code>{geschweiften}</code> Klammern. Leere Werte und leere <code>()</code> verschwinden automatisch. Klick auf einen Platzhalter fügt ihn ins zuletzt gewählte Feld ein.</p>
+  <div id="tpls"></div>
+</section>
+</main>
+
+<div id="savebar" class="savebar hidden">
+  <span>Ungespeicherte Änderungen</span>
+  <button class="ghost" id="discard">Verwerfen</button>
+  <button class="primary" id="save">Speichern</button>
+</div>
+<div id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

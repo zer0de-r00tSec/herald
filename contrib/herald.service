@@ -1,0 +1,17 @@
+# systemd-Unit für den Standalone-Betrieb (Pfade anpassen)
+# sudo cp contrib/herald.service /etc/systemd/system/ && sudo systemctl enable --now herald
+[Unit]
+Description=Herald – Plex Announcer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=herald
+WorkingDirectory=/opt/herald
+Environment=CONFIG_DIR=/opt/herald/config
+Environment=PORT=8484
+ExecStart=/opt/herald/.venv/bin/python -m app
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
