@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import logging
 import os
 import secrets
@@ -13,10 +14,11 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .announcer import PLACEHOLDERS, Announcer
+from .announcer import Announcer
 from .config import APP_NAME, DB_FILE, DEFAULT_TEMPLATES, VERSION, SettingsStore
 from .db import DB
-from .notifiers import NOTIFIERS, Message, NotifyError, send_all
+from .notifiers import NOTIFIERS, Message, NotifyError, build_targets, send_all
+from .placeholders import IMPORTANT, KIND_LABELS, catalog_json
 from .plex import Plex, PlexError
 
 log = logging.getLogger("herald")
@@ -79,8 +81,8 @@ async def healthz():
 # ------------------------------------------------------------------ API
 @app.get("/api/meta")
 async def meta():
-    return {"name": APP_NAME, "version": VERSION, "placeholders": PLACEHOLDERS,
-            "default_templates": DEFAULT_TEMPLATES}
+    return {"name": APP_NAME, "version": VERSION, "catalog": catalog_json(), "important": IMPORTANT,
+            "kinds": KIND_LABELS, "default_templates": DEFAULT_TEMPLATES}
 
 
 @app.get("/api/settings")
@@ -123,8 +125,8 @@ async def notify_test(name: str, cfg: dict = Body(...)):
         target = cls(cfg)
     except NotifyError as e:
         _fail(str(e))
-    msg = Message(kind="test", title=f"✅ {APP_NAME} Testnachricht",
-                  body="Wenn du das liest, passt die Verbindung.", footer=APP_NAME)
+    msg = Message(kind="test", html=f"<b>✅ {APP_NAME} Testnachricht</b>\nWenn du das liest, passt die Verbindung.",
+                  footer=APP_NAME)
     result = await send_all([target], msg)
     err = next(iter(result.values()))
     if err:
@@ -138,20 +140,97 @@ async def status():
     return {**announcer.status, "interval": s["interval"], "history": db.history(50)}
 
 
+def _libs(data: dict) -> list[str]:
+    enabled = store.get()["libraries"]
+    wanted = data.get("libraries")
+    if not wanted or wanted == "all":
+        return enabled
+    return [k for k in wanted if k in enabled]
+
+
 @app.post("/api/run")
-async def run_now():
-    announcer.trigger()
-    return {"ok": True}
+async def run_now(data: dict = Body(default={})):
+    libs = _libs(data)
+    if not libs:
+        _fail("Keine aktive Bibliothek ausgewählt")
+    note = ""
+    if data.get("scan"):
+        try:
+            await announcer.scan(libs)
+        except PlexError as e:
+            _fail(str(e))
+        note = " Plex scannt jetzt – Neues wird nach der Wartezeit angekündigt."
+    if announcer.lock.locked():
+        return {"ok": True, "message": "Prüfung läuft bereits." + note}
+    asyncio.create_task(announcer.poll(only=libs))
+    return {"ok": True, "message": f"Prüfung gestartet ({len(libs)} Bibliothek(en))." + note}
 
 
-@app.post("/api/preview/{section_key}")
-async def preview(section_key: str):
+@app.post("/api/test-send")
+async def test_send(data: dict = Body(default={})):
+    libs = _libs(data)
+    if not libs:
+        _fail("Keine aktive Bibliothek ausgewählt")
     try:
-        msg, results = await announcer.preview(section_key)
+        return {"results": await announcer.test_send(libs)}
     except PlexError as e:
         _fail(str(e))
-    errors = {k: v for k, v in results.items() if v}
-    return JSONResponse(
-        {"title": msg.title, "body": msg.body, "results": results},
-        status_code=200 if len(errors) < len(results) else 502,
-    )
+
+
+def _draft(data: dict) -> dict:
+    s = copy.deepcopy(store.get())
+    if isinstance(data.get("options"), dict):
+        s["options"].update({k: v for k, v in data["options"].items() if k in s["options"]})
+    return s
+
+
+async def _preview(data: dict):
+    section = str(data.get("section") or "")
+    if not section:
+        _fail("Bibliothek wählen")
+    s = _draft(data)
+    try:
+        ctx, poster, lib = await announcer.preview_context(section, data.get("kind"), data.get("item") or None)
+    except PlexError as e:
+        _fail(str(e))
+    tpl = data.get("template")
+    html_mode = data.get("html")
+    msg = announcer.preview_message(ctx, poster if s["options"].get("poster") else None, lib,
+                                    tpl if isinstance(tpl, str) else None,
+                                    bool(html_mode) if html_mode is not None else None, s)
+    return ctx, msg
+
+
+@app.get("/api/preview/items")
+async def preview_items(section: str):
+    try:
+        return {"items": await announcer.preview_items(section)}
+    except PlexError as e:
+        _fail(str(e))
+
+
+@app.post("/api/preview/render")
+async def preview_render(data: dict = Body(...)):
+    ctx, msg = await _preview(data)
+    title, md = msg.title_and_markdown()
+    return {
+        "kind": ctx.kind,
+        "item": ctx.values.get("title", ""),
+        "values": ctx.values,
+        "poster": ("data:image/jpeg;base64," + base64.b64encode(msg.poster).decode()) if msg.poster else None,
+        "telegram": msg.telegram(1024 if msg.poster else 4096),
+        "discord": {"title": title, "description": md},
+    }
+
+
+@app.post("/api/preview/send")
+async def preview_send(data: dict = Body(...)):
+    ctx, msg = await _preview(data)
+    targets, cfg_errors = build_targets(store.get()["notifiers"])
+    if not targets:
+        _fail(cfg_errors[0] if cfg_errors else "Kein Ziel aktiv")
+    results = await send_all(targets, msg)
+    errors = [e for e in results.values() if e]
+    if len(errors) == len(results):
+        _fail("; ".join(errors), 502)
+    return {"ok": True, "title": ctx.values.get("title", ""), "results": results}

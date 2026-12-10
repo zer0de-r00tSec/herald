@@ -4,9 +4,10 @@ Kündigt neue Filme, Serienfolgen und Alben aus Plex an – in **Discord**, **Te
 Die Ankündigungsfunktion von Tautulli, ohne den Rest: keine Statistiken, keine Watch-History, nur „ist neu → wird gepostet“.
 
 - Bibliotheken einzeln auswählbar
-- Poster als Bild, IMDb/TMDB/TVDB-Links
-- mehrere Folgen einer Staffel werden zu einer Nachricht zusammengefasst (`S02E03–E06`)
-- Vorlagen je Medientyp mit Platzhaltern
+- Serien unterscheidet Herald nach **neuer Serie**, **neuer Staffel** und **neuen Folgen** (oder alles als Folge)
+- mehrere neue Folgen einer Staffel kommen in eine Nachricht (`S02E03–E06`)
+- Vorlagen pro Typ, wahlweise **HTML**, über 80 Platzhalter, Live-Vorschau ohne Senden
+- Poster als Bild, Links zu IMDb, TMDB, TVDB, Trakt, Letterboxd, MusicBrainz und Plex Web
 - schlanke WebGUI, Einstellungen in einer JSON-Datei
 - Docker (Unraid-Template liegt bei) oder standalone mit Python 3.11+
 
@@ -74,15 +75,50 @@ Alles andere wird in der WebGUI eingestellt.
   Foren-Gruppen zusätzlich die Thema-ID.
 - **ntfy:** Server (Standard `https://ntfy.sh`) und Topic, Token nur bei geschützten Topics.
 
+## Serie, Staffel oder Folge?
+
+Im Modus *Neue Serie / Neue Staffel / Neue Folge(n)* (Standard) gilt für neue Folgen einer Staffel:
+
+| Fall | Ankündigung |
+|---|---|
+| Alle Folgen der Serie sind neu (seit Aktivieren der Bibliothek) | **Neue Serie** |
+| Alle Folgen dieser Staffel sind neu | **Neue Staffel** |
+| sonst | **Neue Folge(n)**, mehrere als eine Nachricht |
+
+Folgen, die innerhalb von 24 Stunden nach einer „Neue Serie“- oder „Neue Staffel“-Ankündigung nachrutschen,
+werden nicht noch einmal einzeln gepostet. Im Modus *Immer als Folge(n)* gibt es nur Folgen-Ankündigungen.
+
 ## Vorlagen
+
+Eine Vorlage pro Typ (Film, Neue Serie, Neue Staffel, Neue Folge(n), Album). Die erste Zeile wird bei
+Discord und ntfy zum Titel.
+
+- **HTML an:** erlaubt sind `<b> <i> <u> <s> <a href> <code> <pre> <blockquote> <tg-spoiler>`, Zeilenumbrüche
+  wie getippt. Telegram bekommt HTML, Discord und ntfy automatisch Markdown.
+- **HTML aus:** reiner Text, die erste Zeile wird fett.
+- Eine Zeile, deren Platzhalter **alle leer** sind, fällt weg – `⭐ Bewertung: <b>{rating}/10</b>` erscheint nur,
+  wenn es eine Bewertung gibt. Leere `()` und doppelte `·` verschwinden ebenfalls.
+- Die Vorschau rendert mit einem echten Eintrag aus Plex (neuester oder ausgewählter) – ohne zu senden.
+  „Vorschau senden“ schickt sie an alle aktiven Ziele.
+
+Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steht in der WebGUI unter
+*Vorlagen → Alle Platzhalter*. Die wichtigsten:
 
 | Typ | Platzhalter |
 |---|---|
-| Film | `{title} {year} {summary} {resolution} {duration} {genres} {rating} {studio} {library}` |
-| Serie | `{show} {se} {season} {episodes} {episode_title} {count} {summary} {year} {resolution} {library}` |
-| Musik | `{artist} {album} {year} {tracks} {genres} {summary} {library}` |
+| Film | `{title} {year} {summary} {genres} {rating} {duration} {duration_hm} {video_resolution} {video_dynamic_range} {audio_languages} {imdb_url} {tmdb_url}` |
+| Neue Serie | `{show_name} {year} {summary} {genres} {rating} {season_count} {show_episode_count} {network} {thetvdb_url}` |
+| Neue Staffel | `{show_name} {season_num00} {season_name} {season_episode_count} {summary} {genres} {rating} {thetvdb_url}` |
+| Neue Folge(n) | `{show_name} {se} {season_num00} {episode_num00} {episode_name} {episode_range} {episode_count} {duration} {air_date}` |
+| Album | `{artist_name} {album_name} {year} {track_count} {genres} {record_label} {musicbrainz_url}` |
 
-`{se}` ergibt z. B. `S01E05` oder `S01E03–E06`. Leere Werte und leere Klammern verschwinden.
+## Manuell prüfen
+
+*Übersicht → Manuell*: Bibliotheken anhaken (oder *Alle*), dann
+
+- **Jetzt prüfen** – sofort nach Neuem suchen, optional vorher einen Plex-Scan auslösen,
+- **Neuesten Eintrag testweise senden** – schickt je Bibliothek den neuesten Eintrag, ohne ihn als angekündigt
+  zu markieren.
 
 ## Hinweise
 

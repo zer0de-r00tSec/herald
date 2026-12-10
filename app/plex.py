@@ -54,7 +54,8 @@ class Plex:
 
     async def identity(self) -> dict:
         mc = await self._get("/")
-        return {"name": mc.get("friendlyName", "Plex"), "version": mc.get("version", "")}
+        return {"name": mc.get("friendlyName", "Plex"), "version": mc.get("version", ""),
+                "machine": mc.get("machineIdentifier", "")}
 
     async def sections(self) -> list[dict]:
         mc = await self._get("/library/sections")
@@ -78,6 +79,20 @@ class Plex:
         mc = await self._get(f"/library/metadata/{rating_key}", includeGuids=1)
         items = mc.get("Metadata", [])
         return items[0] if items else {}
+
+    async def all_leaves(self, rating_key: str) -> list[dict]:
+        """Alle Folgen einer Serie bzw. Staffel (nur addedAt wird gebraucht)."""
+        mc = await self._get(f"/library/metadata/{rating_key}/allLeaves")
+        return mc.get("Metadata", [])
+
+    async def refresh(self, section_key: str) -> None:
+        """Plex-Bibliotheksscan anstoßen."""
+        try:
+            r = await self.client.get(f"/library/sections/{section_key}/refresh")
+        except httpx.HTTPError as e:
+            raise PlexError(f"Plex nicht erreichbar: {e}") from e
+        if r.status_code >= 400:
+            raise PlexError(f"Scan fehlgeschlagen: HTTP {r.status_code}")
 
     async def image(self, path: str | None, width: int = 600, height: int = 900) -> bytes | None:
         """Poster als JPEG holen (verkleinert über den Plex-Transcoder, sonst Original)."""

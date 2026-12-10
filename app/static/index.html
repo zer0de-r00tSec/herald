@@ -28,11 +28,15 @@
     <div class="stat"><label>Letzter Fehler</label><b id="st-err" class="muted">keiner</b></div>
   </div>
 
-  <div class="card row">
-    <button class="primary" id="run">Jetzt prüfen</button>
-    <span class="sep"></span>
-    <select id="preview-lib"></select>
-    <button id="preview">Neuesten Eintrag testweise senden</button>
+  <div class="card">
+    <h2>Manuell</h2>
+    <div class="libs" id="run-libs"><span class="muted">Erst Plex verbinden und Bibliotheken aktivieren.</span></div>
+    <div class="row mt">
+      <button class="primary" id="run">Jetzt prüfen</button>
+      <label class="inline-check"><input type="checkbox" id="run-scan"> Plex vorher scannen lassen</label>
+      <span class="sep"></span>
+      <button id="test-send" title="Schickt den neuesten Eintrag jeder gewählten Bibliothek an alle aktiven Ziele. Wird nicht als angekündigt markiert.">Neuesten Eintrag testweise senden</button>
+    </div>
   </div>
 
   <div class="card">
@@ -106,15 +110,33 @@
     </div>
     <div class="checks">
       <label><input type="checkbox" data-path="options.poster"> Poster mitschicken</label>
-      <label><input type="checkbox" data-path="options.links"> IMDb/TMDB-Links anhängen</label>
-      <label><input type="checkbox" data-path="options.group_episodes"> Folgen einer Staffel zusammenfassen</label>
+      <label><input type="checkbox" data-path="options.links"> IMDb/TMDB/TVDB-Links automatisch unten anhängen <small class="muted">(alternativ per Platzhalter in der Vorlage)</small></label>
+      <label><input type="checkbox" data-path="options.group_episodes"> Mehrere neue Folgen einer Staffel in einer Nachricht</label>
     </div>
   </div>
 </section>
 
 <!-- ============================ Vorlagen -->
 <section id="tab-templates" class="tab">
-  <p class="muted small">Platzhalter in <code>{geschweiften}</code> Klammern. Leere Werte und leere <code>()</code> verschwinden automatisch. Klick auf einen Platzhalter fügt ihn ins zuletzt gewählte Feld ein.</p>
+  <div class="card">
+    <div class="row wrap gap">
+      <label class="inline-check big"><span class="switch"><input type="checkbox" data-path="options.html"><span></span></span> Als HTML senden</label>
+      <label class="inline-sel">Serien ankündigen als
+        <select data-path="options.tv_mode">
+          <option value="smart">Neue Serie / Neue Staffel / Neue Folge(n)</option>
+          <option value="episodes">Immer als Folge(n)</option>
+        </select>
+      </label>
+    </div>
+    <p class="muted small mt" id="html-hint"></p>
+  </div>
+
+  <details class="card legend" id="legend">
+    <summary><h2>Alle Platzhalter <span id="ph-count" class="muted"></span></h2></summary>
+    <div class="row mt"><input id="ph-search" placeholder="Suchen … (z. B. audio, tvdb, staffel)"></div>
+    <div id="ph-table"></div>
+  </details>
+
   <div id="tpls"></div>
 </section>
 </main>

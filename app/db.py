@@ -75,6 +75,11 @@ class DB:
             ).fetchall()
         return {r["rating_key"] for r in rows}
 
+    def announced_at(self, key: str) -> int | None:
+        with self._lock:
+            row = self.conn.execute("SELECT announced_at FROM announced WHERE rating_key=?", (key,)).fetchone()
+        return row["announced_at"] if row else None
+
     def mark(self, items: list[tuple[str, str, int]], status: str) -> None:
         now = int(time.time())
         with self._lock:

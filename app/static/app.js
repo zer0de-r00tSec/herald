@@ -6,7 +6,12 @@ let settings = null;   // gespeicherter Stand
 let draft = null;      // Stand im Formular
 let meta = null;
 let libraries = [];    // von Plex geladen
-let lastField = null;  // für Platzhalter-Einfügen
+let lastField = null;  // zuletzt fokussiertes Vorlagenfeld
+const examples = {};   // Platzhalter -> Beispielwert aus der letzten Vorschau
+
+const KIND_ICON = { movie: "🎬", show: "📺", season: "📀", episode: "🎞️", album: "🎵" };
+const KIND_LIB = { movie: "movie", show: "show", season: "show", episode: "show", album: "artist" };
+const LIB_ICON = { movie: "🎬", show: "📺", artist: "🎵" };
 
 // ------------------------------------------------------------ Helfer
 async function api(path, opts = {}) {
@@ -31,7 +36,7 @@ function toast(text, isErr = false) {
   el.className = "toast" + (isErr ? " err" : "");
   el.textContent = text;
   $("#toast").append(el);
-  setTimeout(() => el.remove(), isErr ? 7000 : 3500);
+  setTimeout(() => el.remove(), isErr ? 8000 : 4000);
 }
 
 const getPath = (o, p) => p.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
@@ -42,6 +47,7 @@ function setPath(o, p, v) {
 }
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 function fmtTime(ts) {
   if (!ts) return "–";
@@ -56,7 +62,6 @@ function fmtIn(ts) {
   if (s <= 0) return "läuft…";
   return s < 90 ? `in ${s} s` : `in ${Math.round(s / 60)} min`;
 }
-
 async function busy(btn, fn) {
   btn.disabled = true;
   try { return await fn(); } finally { btn.disabled = false; }
@@ -66,9 +71,9 @@ async function busy(btn, fn) {
 $$("nav button").forEach((b) => b.addEventListener("click", () => {
   $$("nav button").forEach((x) => x.classList.toggle("active", x === b));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
-  location.hash = b.dataset.tab;
+  history.replaceState(null, "", "#" + b.dataset.tab);
+  if (b.dataset.tab === "templates") refreshAllPreviews();
 }));
-if (location.hash) $(`nav button[data-tab="${location.hash.slice(1)}"]`)?.click();
 
 // ------------------------------------------------------------ Formular <-> draft
 function fillForm() {
@@ -87,10 +92,15 @@ function readField(el) {
   if (el.type === "number") v = parseInt(v || "0", 10);
   setPath(draft, el.dataset.path, v);
   markDirty();
+  const p = el.dataset.path;
+  if (p.startsWith("templates.")) schedulePreview(p.split(".")[1]);
+  if (p === "options.html") { updateHtmlHint(); refreshAllPreviews(); }
+  if (p === "options.tv_mode") updateKindVisibility();
+  if (p === "options.poster" || p === "options.links" || p === "options.group_episodes") refreshAllPreviews();
 }
 
 document.addEventListener("input", (e) => { if (e.target.dataset?.path) readField(e.target); });
-document.addEventListener("change", (e) => { if (e.target.dataset?.path) readField(e.target); });
+document.addEventListener("change", (e) => { if (e.target.dataset?.path && e.target.type !== "text" && e.target.tagName !== "TEXTAREA") readField(e.target); });
 document.addEventListener("focusin", (e) => {
   if (e.target.matches?.("[data-path^='templates.']")) lastField = e.target;
 });
@@ -106,7 +116,6 @@ $$("[data-reveal]").forEach((b) => b.addEventListener("click", () => {
 }));
 
 // ------------------------------------------------------------ Bibliotheken
-const LIB_ICON = { movie: "🎬", show: "📺", artist: "🎵" };
 function renderLibraries() {
   const box = $("#libraries");
   if (!libraries.length) {
@@ -120,13 +129,37 @@ function renderLibraries() {
       markDirty();
     }));
   }
-  const sel = $("#preview-lib");
-  const enabled = libraries.filter((l) => settings?.libraries.includes(l.key));
-  sel.innerHTML = enabled.length
-    ? enabled.map((l) => `<option value="${esc(l.key)}">${esc(l.title)}</option>`).join("")
-    : `<option value="">keine Bibliothek aktiv</option>`;
-  $("#preview").disabled = !enabled.length;
+  renderRunLibs();
+  renderPreviewLibs();
 }
+
+// Übersicht: Auswahl für "Jetzt prüfen" / "Test senden"
+function renderRunLibs() {
+  const box = $("#run-libs");
+  const enabled = libraries.filter((l) => settings?.libraries.includes(l.key));
+  if (!enabled.length) {
+    box.innerHTML = `<span class="muted">${libraries.length ? "Keine Bibliothek aktiv – unter Einstellungen auswählen." : "Erst Plex verbinden und Bibliotheken aktivieren."}</span>`;
+    $("#run").disabled = $("#test-send").disabled = true;
+    return;
+  }
+  const prev = new Set($$("input[data-lib]:checked", box).map((x) => x.dataset.lib));
+  const fresh = !$$("input[data-lib]", box).length;
+  box.innerHTML = `<label class="lib all"><input type="checkbox" id="run-all"> <b>Alle</b></label>` +
+    enabled.map((l) => `<label class="lib"><input type="checkbox" data-lib="${esc(l.key)}" ${fresh || prev.has(l.key) ? "checked" : ""}>
+      ${LIB_ICON[l.type] || ""} ${esc(l.title)}</label>`).join("");
+  const all = $("#run-all");
+  const items = $$("input[data-lib]", box);
+  const sync = () => {
+    const n = items.filter((x) => x.checked).length;
+    all.checked = n === items.length;
+    all.indeterminate = n > 0 && n < items.length;
+    $("#run").disabled = $("#test-send").disabled = n === 0;
+  };
+  all.addEventListener("change", () => { items.forEach((x) => (x.checked = all.checked)); sync(); });
+  items.forEach((x) => x.addEventListener("change", sync));
+  sync();
+}
+const selectedRunLibs = () => $$("#run-libs input[data-lib]:checked").map((x) => x.dataset.lib);
 
 async function connect(silent = false) {
   try {
@@ -134,6 +167,7 @@ async function connect(silent = false) {
     libraries = r.libraries;
     $("#plex-info").textContent = `✓ ${r.name}${r.version ? " · " + r.version.split("-")[0] : ""}`;
     renderLibraries();
+    refreshAllPreviews();
     if (!silent) toast(`Verbunden mit ${r.name}`);
   } catch (e) {
     $("#plex-info").textContent = "";
@@ -154,36 +188,213 @@ $$("[data-test]").forEach((b) => b.addEventListener("click", () => busy(b, async
 })));
 
 // ------------------------------------------------------------ Vorlagen
-const KIND_LABEL = { movie: "🎬 Filme", episode: "📺 Serien", album: "🎵 Musik" };
-function renderTemplates() {
-  const box = $("#tpls");
-  box.innerHTML = Object.keys(KIND_LABEL).map((k) => `
-    <div class="card tpl">
-      <div class="row"><h3>${KIND_LABEL[k]}</h3><button class="ghost right" data-reset="${k}">Standard</button></div>
-      <div class="fields">
-        <label>Titel<input data-path="templates.${k}.title"></label>
-        <label>Text<textarea data-path="templates.${k}.body"></textarea></label>
-      </div>
-      <div class="chips">${(meta?.placeholders[k] || []).map((p) => `<button class="chip ghost" data-ph="${p}">{${p}}</button>`).join("")}</div>
-    </div>`).join("");
-  $$("[data-path]", box).forEach((el) => { el.value = getPath(draft, el.dataset.path) ?? ""; });
-  $$("[data-ph]", box).forEach((b) => b.addEventListener("click", () => {
-    const card = b.closest(".tpl");
-    const field = lastField && card.contains(lastField) ? lastField : $("textarea", card);
-    const ins = `{${b.dataset.ph}}`;
-    const [s, e] = [field.selectionStart ?? field.value.length, field.selectionEnd ?? field.value.length];
-    field.value = field.value.slice(0, s) + ins + field.value.slice(e);
-    field.focus();
-    field.setSelectionRange(s + ins.length, s + ins.length);
-    readField(field);
-  }));
-  $$("[data-reset]", box).forEach((b) => b.addEventListener("click", () => {
-    const k = b.dataset.reset;
-    draft.templates[k] = clone(meta.default_templates[k]);
-    renderTemplates();
-    markDirty();
-  }));
+function updateHtmlHint() {
+  const on = !!draft.options.html;
+  $("#html-hint").innerHTML = on
+    ? `Erlaubt: <code>&lt;b&gt;</code> <code>&lt;i&gt;</code> <code>&lt;u&gt;</code> <code>&lt;s&gt;</code> <code>&lt;a href="…"&gt;</code> <code>&lt;code&gt;</code> <code>&lt;pre&gt;</code> <code>&lt;blockquote&gt;</code> <code>&lt;tg-spoiler&gt;</code>. Zeilenumbrüche wie getippt (<code>&lt;br&gt;</code> geht auch). Discord und ntfy bekommen automatisch Markdown, die erste Zeile wird dort zum Titel.`
+    : `Reiner Text: die erste Zeile wird fett (bzw. Titel bei Discord/ntfy), alles andere wie getippt. HTML-Zeichen werden als Text geschickt.`;
+  $("#html-hint").innerHTML += ` Zeilen, deren Platzhalter alle leer sind, fallen automatisch weg.`;
 }
+
+function updateKindVisibility() {
+  const smart = draft.options.tv_mode !== "episodes";
+  ["show", "season"].forEach((k) => $(`.tpl[data-kind="${k}"]`)?.classList.toggle("hidden", !smart));
+}
+
+function libsFor(kind) {
+  const type = KIND_LIB[kind];
+  const ls = libraries.filter((l) => l.type === type);
+  return [...ls.filter((l) => draft.libraries.includes(l.key)), ...ls.filter((l) => !draft.libraries.includes(l.key))];
+}
+
+function renderTemplates() {
+  if (!meta) return;
+  const box = $("#tpls");
+  box.innerHTML = Object.keys(meta.kinds).map((k) => `
+    <div class="card tpl" data-kind="${k}">
+      <div class="row tpl-head">
+        <h3>${KIND_ICON[k]} ${esc(meta.kinds[k])}</h3>
+        <span class="sep"></span>
+        <select class="pv-lib" title="Bibliothek für die Vorschau"></select>
+        <select class="pv-pick" title="Eintrag für die Vorschau"><option value="">neuester Eintrag</option></select>
+        <button class="ghost" data-pvsend title="Diese Vorschau an alle aktiven Ziele schicken">Vorschau senden</button>
+        <button class="ghost" data-reset="${k}">Standard</button>
+      </div>
+      <div class="tpl-grid">
+        <div class="tpl-edit">
+          <textarea data-path="templates.${k}" spellcheck="false"></textarea>
+          <div class="chips">${(meta.important[k] || []).map((p) => `<button class="chip ghost" data-ph="${p}">{${p}}</button>`).join("")}
+            <button class="chip ghost more" data-legend>alle …</button></div>
+        </div>
+        <div class="pv">
+          <div class="pv-tabs"><button class="on" data-pv="tg">Telegram</button><button data-pv="dc">Discord / ntfy</button>
+            <span class="pv-state muted"></span></div>
+          <div class="pv-body pv-tg"><img class="pv-poster" alt=""><div class="pv-text"></div></div>
+          <div class="pv-body pv-dc hidden"><div class="dc-embed"><div class="dc-main"><div class="dc-title"></div><div class="dc-desc"></div><div class="dc-foot"></div></div><img class="dc-thumb" alt=""></div></div>
+          <div class="pv-item muted"></div>
+        </div>
+      </div>
+    </div>`).join("");
+
+  $$("textarea[data-path]", box).forEach((el) => { el.value = getPath(draft, el.dataset.path) ?? ""; });
+  $$(".tpl", box).forEach((card) => {
+    const k = card.dataset.kind;
+    $$("[data-ph]", card).forEach((b) => b.addEventListener("click", () => insertPlaceholder(b.dataset.ph, $("textarea", card))));
+    $("[data-legend]", card).addEventListener("click", () => { $("#legend").open = true; $("#legend").scrollIntoView({ behavior: "smooth" }); $("#ph-search").focus(); });
+    $("[data-reset]", card).addEventListener("click", () => {
+      draft.templates[k] = meta.default_templates[k];
+      $("textarea", card).value = draft.templates[k];
+      markDirty();
+      schedulePreview(k, 0);
+    });
+    $$("[data-pv]", card).forEach((b) => b.addEventListener("click", () => {
+      $$("[data-pv]", card).forEach((x) => x.classList.toggle("on", x === b));
+      $(".pv-tg", card).classList.toggle("hidden", b.dataset.pv !== "tg");
+      $(".pv-dc", card).classList.toggle("hidden", b.dataset.pv !== "dc");
+    }));
+    $(".pv-lib", card).addEventListener("change", () => { loadPickItems(card); schedulePreview(k, 0); });
+    $(".pv-pick", card).addEventListener("change", () => schedulePreview(k, 0));
+    $("[data-pvsend]", card).addEventListener("click", (e) => busy(e.target, async () => {
+      try {
+        const r = await api("/api/preview/send", { method: "POST", body: previewBody(k) });
+        const failed = Object.values(r.results).filter(Boolean);
+        toast(`Gesendet: ${r.title}` + (failed.length ? ` – Fehler: ${failed.join("; ")}` : ""), failed.length > 0);
+      } catch (err) { toast(err.message, true); }
+    }));
+  });
+  renderPreviewLibs();
+  updateHtmlHint();
+  updateKindVisibility();
+  renderLegend();
+}
+
+function insertPlaceholder(key, fallback) {
+  const field = lastField && document.body.contains(lastField) ? lastField : fallback || $("#tpls textarea");
+  if (!field) return;
+  const ins = `{${key}}`;
+  const s = field.selectionStart ?? field.value.length;
+  const e = field.selectionEnd ?? field.value.length;
+  field.value = field.value.slice(0, s) + ins + field.value.slice(e);
+  field.focus();
+  field.setSelectionRange(s + ins.length, s + ins.length);
+  readField(field);
+}
+
+function renderPreviewLibs() {
+  $$(".tpl").forEach((card) => {
+    const sel = $(".pv-lib", card);
+    const ls = libsFor(card.dataset.kind);
+    const cur = sel.value;
+    sel.innerHTML = ls.length ? ls.map((l) => `<option value="${esc(l.key)}">${esc(l.title)}</option>`).join("")
+      : `<option value="">keine passende Bibliothek</option>`;
+    if (ls.some((l) => l.key === cur)) sel.value = cur;
+    $("[data-pvsend]", card).disabled = !ls.length;
+    if (sel.value !== cur) loadPickItems(card);
+  });
+}
+
+const pickCache = {};
+async function loadPickItems(card) {
+  const sec = $(".pv-lib", card).value;
+  const pick = $(".pv-pick", card);
+  pick.innerHTML = `<option value="">neuester Eintrag</option>`;
+  if (!sec) return;
+  try {
+    pickCache[sec] ??= api(`/api/preview/items?section=${encodeURIComponent(sec)}`);
+    const r = await pickCache[sec];
+    pick.innerHTML += r.items.map((i) => `<option value="${esc(i.key)}">${esc(i.label)}</option>`).join("");
+  } catch { delete pickCache[sec]; }
+}
+
+// --- Live-Vorschau
+const timers = {};
+function schedulePreview(kind, ms = 450) {
+  clearTimeout(timers[kind]);
+  timers[kind] = setTimeout(() => updatePreview(kind), ms);
+}
+function refreshAllPreviews() {
+  if (!$("#tab-templates").classList.contains("active")) return;
+  Object.keys(meta?.kinds || {}).forEach((k, i) => schedulePreview(k, 50 + i * 120));
+}
+function previewBody(kind) {
+  const card = $(`.tpl[data-kind="${kind}"]`);
+  return { section: $(".pv-lib", card).value, item: $(".pv-pick", card).value, kind, template: draft.templates[kind],
+           html: !!draft.options.html, options: draft.options };
+}
+function mdToHtml(md) {
+  let h = esc(md);
+  h = h.replace(/```\n?([\s\S]*?)\n?```/g, "<pre>$1</pre>")
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/__([^_\n]+)__/g, "<u>$1</u>")
+    .replace(/\*([^*\n]+)\*/g, "<i>$1</i>")
+    .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
+    .replace(/\|\|([^|\n]+)\|\|/g, '<span class="spoiler">$1</span>')
+    .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/^&gt; (.*)$/gm, "<blockquote>$1</blockquote>");
+  return h;
+}
+async function updatePreview(kind) {
+  const card = $(`.tpl[data-kind="${kind}"]`);
+  if (!card || card.classList.contains("hidden")) return;
+  const state = $(".pv-state", card);
+  if (!$(".pv-lib", card).value) {
+    state.textContent = libraries.length ? "keine passende Bibliothek" : "Plex nicht verbunden";
+    return;
+  }
+  state.textContent = "lädt …";
+  try {
+    const r = await api("/api/preview/render", { method: "POST", body: previewBody(kind) });
+    // Telegram: Server liefert bereinigtes HTML (nur erlaubte Tags)
+    $(".pv-text", card).innerHTML = r.telegram.replace(/<tg-spoiler>/g, '<span class="spoiler">').replace(/<\/tg-spoiler>/g, "</span>");
+    $$(".pv-text a", card).forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
+    for (const img of [$(".pv-poster", card), $(".dc-thumb", card)]) {
+      img.src = r.poster || "";
+      img.classList.toggle("hidden", !r.poster);
+    }
+    $(".dc-title", card).textContent = r.discord.title;
+    $(".dc-desc", card).innerHTML = mdToHtml(r.discord.description);
+    $(".dc-foot", card).textContent = $(".pv-lib", card).selectedOptions[0]?.textContent || "";
+    $(".pv-item", card).textContent = `Beispiel: ${r.item}` + (r.kind !== kind ? ` (als ${meta.kinds[r.kind]})` : "");
+    Object.assign(examples, r.values);
+    state.textContent = "";
+    renderLegendExamples();
+  } catch (e) {
+    state.textContent = e.message;
+  }
+}
+
+// --- Legende
+function renderLegend() {
+  const total = meta.catalog.reduce((n, g) => n + g.items.length, 0);
+  $("#ph-count").textContent = `(${total})`;
+  $("#ph-table").innerHTML = meta.catalog.map((g) => `
+    <div class="ph-group" data-group>
+      <h4>${esc(g.group)}</h4>
+      <table class="ph"><tbody>${g.items.map((it) => `
+        <tr data-key="${it.key}" data-search="${esc((it.key + " " + it.desc + " " + g.group).toLowerCase())}">
+          <td><button class="chip ghost" data-ph="${it.key}">{${it.key}}</button></td>
+          <td>${esc(it.desc)}</td>
+          <td class="ex muted"></td>
+          <td class="kinds">${it.kinds.length === 5 ? `<span class="kb">alle</span>` : it.kinds.map((k) => `<span class="kb" title="${esc(meta.kinds[k])}">${KIND_ICON[k]}</span>`).join("")}</td>
+        </tr>`).join("")}</tbody></table>
+    </div>`).join("");
+  $$("#ph-table [data-ph]").forEach((b) => b.addEventListener("click", () => insertPlaceholder(b.dataset.ph)));
+  renderLegendExamples();
+}
+function renderLegendExamples() {
+  $$("#ph-table tr[data-key]").forEach((tr) => {
+    const v = examples[tr.dataset.key];
+    const td = $(".ex", tr);
+    td.textContent = v ? (v.length > 60 ? v.slice(0, 60) + "…" : v) : "";
+    td.title = v || "";
+  });
+}
+$("#ph-search").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  $$("#ph-table tr[data-key]").forEach((tr) => tr.classList.toggle("hidden", !!q && !tr.dataset.search.includes(q)));
+  $$("#ph-table [data-group]").forEach((g) => g.classList.toggle("hidden", !$$("tr[data-key]:not(.hidden)", g).length));
+});
 
 // ------------------------------------------------------------ Speichern
 $("#save").addEventListener("click", (e) => busy(e.target, async () => {
@@ -191,23 +402,25 @@ $("#save").addEventListener("click", (e) => busy(e.target, async () => {
     settings = await api("/api/settings", { method: "PUT", body: draft });
     draft = clone(settings);
     fillForm();
+    refreshAllPreviews();
     toast("Gespeichert");
     refreshStatus();
   } catch (err) { toast(err.message, true); }
 }));
-$("#discard").addEventListener("click", () => { draft = clone(settings); fillForm(); });
+$("#discard").addEventListener("click", () => { draft = clone(settings); fillForm(); refreshAllPreviews(); });
 window.addEventListener("beforeunload", (e) => {
   if (!$("#savebar").classList.contains("hidden")) e.preventDefault();
 });
 
 // ------------------------------------------------------------ Übersicht
 const STATE_TEXT = { ok: "läuft", warn: "läuft (Hinweis)", error: "Fehler", idle: "wartet auf Einrichtung", start: "startet" };
+const KIND_SHORT = { movie: "Film", show: "Serie", season: "Staffel", episode: "Folge", album: "Album" };
 async function refreshStatus() {
   let s;
   try { s = await api("/api/status"); } catch { return; }
   const pill = $("#statepill");
   pill.className = "pill " + s.state;
-  $("span", pill).textContent = STATE_TEXT[s.state] || s.state;
+  $("span", pill).textContent = s.running ? "prüft …" : (STATE_TEXT[s.state] || s.state);
   $("#st-msg").textContent = s.message || "–";
   $("#st-msg").title = s.message || "";
   $("#st-last").textContent = fmtTime(s.last_poll);
@@ -219,29 +432,28 @@ async function refreshStatus() {
 
   const rows = s.history.map((h) => `
     <tr><td class="when">${fmtTime(h.ts)}</td>
-    <td>${esc(h.title)}${h.detail ? `<div class="err-detail">${esc(h.detail)}</div>` : ""}</td>
-    <td class="muted">${esc(h.library)}</td>
+    <td>${KIND_ICON[h.kind] || ""} ${esc(h.title)}${h.detail ? `<div class="err-detail">${esc(h.detail)}</div>` : ""}</td>
+    <td class="muted">${esc(KIND_SHORT[h.kind] || h.kind)} · ${esc(h.library)}</td>
     <td><span class="badge ${esc(h.status)}">${esc(h.status)}</span></td></tr>`).join("");
   $("#history").innerHTML = rows || `<tr><td colspan="4" class="muted">Noch nichts angekündigt.</td></tr>`;
 }
 
 $("#run").addEventListener("click", (e) => busy(e.target, async () => {
-  await api("/api/run", { method: "POST" });
-  toast("Prüfung gestartet");
+  try {
+    const r = await api("/api/run", { method: "POST", body: { libraries: selectedRunLibs(), scan: $("#run-scan").checked } });
+    toast(r.message);
+  } catch (err) { toast(err.message, true); }
   setTimeout(refreshStatus, 1500);
 }));
 
-$("#preview").addEventListener("click", (e) => busy(e.target, async () => {
-  const key = $("#preview-lib").value;
-  if (!key) return;
+$("#test-send").addEventListener("click", (e) => busy(e.target, async () => {
   try {
-    const r = await api(`/api/preview/${encodeURIComponent(key)}`, { method: "POST" });
-    const failed = Object.entries(r.results).filter(([, v]) => v);
-    toast(`Gesendet: ${r.title}` + (failed.length ? ` – Fehler: ${failed.map(([, v]) => v).join("; ")}` : ""), failed.length > 0);
-  } catch (err) {
-    const res = err.data?.results;
-    toast(res ? Object.values(res).filter(Boolean).join("; ") : err.message, true);
-  }
+    const r = await api("/api/test-send", { method: "POST", body: { libraries: selectedRunLibs() } });
+    for (const x of r.results) {
+      const failed = Object.values(x.results).filter(Boolean);
+      toast(`${x.library}: ${x.title || "–"}` + (failed.length ? ` – Fehler: ${failed.join("; ")}` : " ✓"), failed.length > 0);
+    }
+  } catch (err) { toast(err.message, true); }
 }));
 
 // ------------------------------------------------------------ Start
@@ -254,6 +466,11 @@ $("#preview").addEventListener("click", (e) => busy(e.target, async () => {
   fillForm();
   refreshStatus();
   setInterval(refreshStatus, 5000);
-  if (settings.plex.url && settings.plex.token) connect(true);
-  else $("nav button[data-tab='settings']").click();
+  const tab = location.hash.slice(1);
+  if (settings.plex.url && settings.plex.token) {
+    await connect(true);
+    if (tab) $(`nav button[data-tab="${tab}"]`)?.click();
+  } else {
+    $("nav button[data-tab='settings']").click();
+  }
 })();

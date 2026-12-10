@@ -10,17 +10,35 @@ from datetime import datetime, timezone
 
 import httpx
 
-COLORS = {"movie": 0xE5A00D, "episode": 0x3B82F6, "album": 0x22C55E, "test": 0x8B5CF6}
+from .html_fmt import split_title, to_markdown, to_telegram
+
+COLORS = {"movie": 0xE5A00D, "show": 0xA855F7, "season": 0x6366F1, "episode": 0x3B82F6,
+          "album": 0x22C55E, "test": 0x8B5CF6}
 
 
 @dataclass
 class Message:
     kind: str
-    title: str
-    body: str = ""
-    links: list[tuple[str, str]] = field(default_factory=list)
+    html: str                                   # interne Nachricht (HTML, erste Zeile = Titel)
+    links: list[tuple[str, str]] = field(default_factory=list)  # automatisch angehängte Links
     poster: bytes | None = None
     footer: str = ""
+
+    def full_html(self) -> str:
+        if not self.links:
+            return self.html
+        links = " · ".join(f'<a href="{html.escape(u, quote=True)}">{html.escape(l)}</a>' for l, u in self.links)
+        return f"{self.html}\n\n{links}"
+
+    def title_and_markdown(self) -> tuple[str, str]:
+        title, body = split_title(self.full_html())
+        return title or "Neu", body
+
+    def telegram(self, limit: int) -> str:
+        return to_telegram(self.full_html(), limit)
+
+    def markdown(self) -> str:
+        return to_markdown(self.full_html())
 
 
 class NotifyError(Exception):
@@ -40,11 +58,9 @@ class Discord:
             raise NotifyError("Discord: Webhook-URL fehlt oder ist ungültig")
 
     async def send(self, client: httpx.AsyncClient, m: Message) -> None:
-        desc = m.body
-        if m.links:
-            desc = (desc + "\n\n" if desc else "") + " · ".join(f"[{l}]({u})" for l, u in m.links)
+        title, desc = m.title_and_markdown()
         embed: dict = {
-            "title": _truncate(m.title, 256),
+            "title": _truncate(title, 256),
             "color": COLORS.get(m.kind, 0x999999),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -88,26 +104,6 @@ class Telegram:
         if not self.token or not self.chat_id:
             raise NotifyError("Telegram: Bot-Token und Chat-ID nötig")
 
-    def _text(self, m: Message, limit: int) -> str:
-        def build(body: str) -> str:
-            parts = [f"<b>{html.escape(m.title)}</b>"]
-            if body:
-                parts.append(html.escape(body))
-            if m.links:
-                parts.append(" · ".join(
-                    f'<a href="{html.escape(u, quote=True)}">{html.escape(l)}</a>' for l, u in m.links
-                ))
-            return "\n\n".join(parts)
-
-        body = m.body
-        text = build(body)
-        while len(text) > limit and body:
-            body = _truncate(body, max(0, len(body) - (len(text) - limit) - 1))
-            if body == "…":
-                body = ""
-            text = build(body)
-        return text[:limit]
-
     async def send(self, client: httpx.AsyncClient, m: Message) -> None:
         base = f"https://api.telegram.org/bot{self.token}"
         common = {"chat_id": self.chat_id, "parse_mode": "HTML"}
@@ -116,13 +112,13 @@ class Telegram:
         if m.poster:
             r = await client.post(
                 f"{base}/sendPhoto",
-                data={**common, "caption": self._text(m, 1024)},
+                data={**common, "caption": m.telegram(1024)},
                 files={"photo": ("poster.jpg", m.poster, "image/jpeg")},
             )
         else:
             r = await client.post(
                 f"{base}/sendMessage",
-                json={**common, "text": self._text(m, 4096), "disable_web_page_preview": True},
+                json={**common, "text": m.telegram(4096), "disable_web_page_preview": True},
             )
         try:
             data = r.json()
@@ -154,15 +150,13 @@ class Ntfy:
             raise NotifyError("ntfy: Topic fehlt")
 
     async def send(self, client: httpx.AsyncClient, m: Message) -> None:
-        body = m.body
-        if m.links:
-            body = (body + "\n\n" if body else "") + " · ".join(f"[{l}]({u})" for l, u in m.links)
+        title, body = m.title_and_markdown()
         auth = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         if m.poster:
             headers = {
                 **auth,
-                "Title": _rfc2047(m.title),
-                "Message": _rfc2047(_truncate(body, 3000) or m.title),
+                "Title": _rfc2047(title),
+                "Message": _rfc2047(_truncate(body, 3000) or title),
                 "Filename": "poster.jpg",
                 "Markdown": "yes",
             }
@@ -170,7 +164,7 @@ class Ntfy:
                 headers["Click"] = m.links[0][1]
             r = await client.put(f"{self.server}/{self.topic}", content=m.poster, headers=headers)
         else:
-            payload = {"topic": self.topic, "title": m.title, "message": body or m.title, "markdown": True}
+            payload = {"topic": self.topic, "title": title, "message": body or title, "markdown": True}
             if m.links:
                 payload["click"] = m.links[0][1]
             r = await client.post(self.server, json=payload, headers=auth)

@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import copy
+import html
 import json
 import os
 import threading
 from pathlib import Path
 
 APP_NAME = "Herald"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def _config_dir() -> Path:
@@ -23,18 +24,60 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 DB_FILE = CONFIG_DIR / "herald.db"
 
 DEFAULT_TEMPLATES = {
-    "movie": {
-        "title": "🎬 {title} ({year})",
-        "body": "{summary}\n\n{resolution} · {duration} · {genres}",
-    },
-    "episode": {
-        "title": "📺 {show} – {se}",
-        "body": "{episode_title}\n\n{summary}",
-    },
-    "album": {
-        "title": "🎵 {artist} – {album} ({year})",
-        "body": "{summary}",
-    },
+    "movie": (
+        "🎬 Neuer Film: <b>{title}</b> ({year})\n"
+        "\n"
+        "{summary}\n"
+        "\n"
+        "🎞️ Genre: <b>{genres}</b>\n"
+        "⭐ Bewertung: <b>{rating}/10</b>\n"
+        "⏳ Laufzeit: <b>{duration_hm}</b>\n"
+        "📀 {video_resolution} · {video_dynamic_range} · {audio_channels}\n"
+        "🗣️ Sprachen: {audio_languages}\n"
+        "\n"
+        "🔗 <a href=\"{imdb_url}\">IMDb</a>"
+    ),
+    "show": (
+        "📺 Neue Serie gestartet!\n"
+        "🎬 Titel: <b>{show_name}</b> ({year})\n"
+        "\n"
+        "{summary}\n"
+        "\n"
+        "✨ Details\n"
+        "🎞️ Genre: <b>{genres}</b>\n"
+        "⭐ Bewertung: <b>{rating}/10</b>\n"
+        "📦 Umfang: <b>{season_count} Staffel(n), {show_episode_count} Folgen</b>\n"
+        "\n"
+        "🔗 Mehr Infos: {thetvdb_url}"
+    ),
+    "season": (
+        "📀 Neue Staffel verfügbar!\n"
+        "📺 Serie: <b>{show_name}</b>\n"
+        "🎬 Staffel: <b>{season_num00}</b> · {season_episode_count} Folgen\n"
+        "\n"
+        "✨ Details\n"
+        "🎞️ Genre: <b>{genres}</b>\n"
+        "⭐ Bewertung: <b>{rating}/10</b>\n"
+        "\n"
+        "🔗 Mehr Infos: {thetvdb_url}"
+    ),
+    "episode": (
+        "🎞️ Neue Episode eingetroffen!\n"
+        "📺 Serie: <b>{show_name}</b>\n"
+        "🎬 Staffel: <b>{season_num00}</b>\n"
+        "🎬 Folge: <b>{episode_num00} – {episode_name}</b>\n"
+        "⏳ Laufzeit: <b>{duration} Min.</b>\n"
+        "\n"
+        "🔥 Jetzt anschauen und genießen!"
+    ),
+    "album": (
+        "🎵 Neues Album: <b>{artist_name} – {album_name}</b> ({year})\n"
+        "\n"
+        "💿 {track_count} Titel · {genres}\n"
+        "🏷️ Label: {record_label}\n"
+        "\n"
+        "{summary}"
+    ),
 }
 
 DEFAULTS: dict = {
@@ -44,8 +87,10 @@ DEFAULTS: dict = {
     "delay": 120,             # Mindestalter eines Eintrags, damit Plex Metadaten fertig hat
     "options": {
         "poster": True,
-        "links": True,
+        "links": False,          # IMDb/TMDB-Links automatisch unten anhängen
         "group_episodes": True,
+        "html": True,            # Vorlagen sind HTML
+        "tv_mode": "smart",      # smart = Serie/Staffel/Folge unterscheiden, episodes = immer Folgen
     },
     "notifiers": {
         "discord": {"enabled": False, "webhook": ""},
@@ -78,6 +123,23 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _migrate(data: dict) -> dict:
+    """v0.1: Vorlagen waren {title, body} als reiner Text -> eine HTML-Vorlage."""
+    tpls = data.get("templates") or {}
+    if any(isinstance(v, dict) for v in tpls.values()):
+        new = {}
+        for kind, v in tpls.items():
+            if isinstance(v, dict):
+                title = html.escape(v.get("title", ""), quote=False)
+                body = html.escape(v.get("body", ""), quote=False)
+                new[kind] = f"<b>{title}</b>" + (f"\n\n{body}" if body.strip() else "")
+            else:
+                new[kind] = v
+        data["templates"] = new
+        data.setdefault("options", {})["html"] = True
+    return data
+
+
 class SettingsStore:
     def __init__(self, path: Path = SETTINGS_FILE):
         self.path = path
@@ -87,7 +149,7 @@ class SettingsStore:
     def _load(self) -> dict:
         if self.path.exists():
             try:
-                return _merge(DEFAULTS, json.loads(self.path.read_text("utf-8")))
+                return _merge(DEFAULTS, _migrate(json.loads(self.path.read_text("utf-8"))))
             except (OSError, json.JSONDecodeError):
                 backup = self.path.with_suffix(".broken.json")
                 self.path.replace(backup)
@@ -103,9 +165,10 @@ class SettingsStore:
         data["delay"] = max(0, data["delay"])
         data["plex"]["url"] = data["plex"]["url"].strip().rstrip("/")
         for kind, tpl in DEFAULT_TEMPLATES.items():
-            for part in ("title", "body"):
-                if not data["templates"][kind][part].strip() and part == "title":
-                    data["templates"][kind][part] = tpl[part]
+            if not data["templates"][kind].strip():
+                data["templates"][kind] = tpl
+        if data["options"]["tv_mode"] not in ("smart", "episodes"):
+            data["options"]["tv_mode"] = "smart"
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")

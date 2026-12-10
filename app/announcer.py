@@ -1,190 +1,51 @@
-"""Prüfschleife: neue Einträge in Plex finden, gruppieren, formatieren, verschicken."""
+"""Prüfschleife: neue Einträge in Plex finden, einordnen, formatieren, verschicken."""
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
-import string
 import time
 from collections import OrderedDict
 
 from .config import SettingsStore
+from .context import Context, auto_links, build_context, episode_ranges
 from .db import DB
 from .notifiers import Message, build_targets, send_all
 from .plex import Plex, PlexError
+from .render import render
 
 log = logging.getLogger("herald")
 
 FETCH_SIZE = 100          # so viele neueste Einträge je Bibliothek pro Prüfung
 MAX_MESSAGES = 25         # Obergrenze pro Prüfung, Rest folgt beim nächsten Lauf
-SUMMARY_MAX = 350
 MAX_ATTEMPTS = 3          # danach wird ein Eintrag als fehlgeschlagen abgehakt
-
-PLACEHOLDERS = {
-    "movie": ["title", "year", "summary", "resolution", "duration", "genres", "rating", "studio", "library"],
-    "episode": ["show", "se", "season", "episodes", "episode_title", "count", "summary", "year",
-                "resolution", "library"],
-    "album": ["artist", "album", "year", "tracks", "genres", "summary", "library"],
-}
+FOLLOW_UP = 24 * 3600     # Folgen einer frisch angekündigten Serie/Staffel werden so lange nicht einzeln gepostet
+SECTION_KIND = {"movie": "movie", "show": "episode", "artist": "album"}
 
 
-# ---------------------------------------------------------------- Formatierung
-class _Safe(dict):
-    def __missing__(self, key):
-        return ""
-
-
-def render(template: str, values: dict) -> str:
-    try:
-        out = string.Formatter().vformat(template, (), _Safe(values))
-    except (ValueError, IndexError, KeyError, AttributeError):
-        out = template
-    out = re.sub(r"\s*\(\s*\)", "", out)               # leere "()" bei fehlendem Jahr
-    out = re.sub(r"[ \t]*·[ \t]*(?:·[ \t]*)+", " · ", out)  # doppelte Trenner bei leeren Werten
-    out = re.sub(r"[ \t]*·[ \t]*$", "", out, flags=re.M)       # hängende Trenner
-    out = re.sub(r"^[ \t]*·[ \t]*", "", out, flags=re.M)
-    out = re.sub(r"[ \t]+\n", "\n", out)
-    out = re.sub(r"\n{3,}", "\n\n", out)
-    return out.strip()
-
-
-def _short(text: str | None, limit: int = SUMMARY_MAX) -> str:
-    text = (text or "").strip()
-    if len(text) <= limit:
-        return text
-    cut = text[:limit].rsplit(" ", 1)[0]
-    return cut.rstrip(",.;: ") + " …"
-
-
-def _resolution(item: dict) -> str:
-    media = (item.get("Media") or [{}])[0]
-    res = str(media.get("videoResolution", "")).lower()
-    return {"4k": "4K", "sd": "SD"}.get(res, f"{res}p" if res.isdigit() else res.upper())
-
-
-def _duration(ms) -> str:
-    try:
-        minutes = int(ms) // 60000
-    except (TypeError, ValueError):
-        return ""
-    if not minutes:
-        return ""
-    h, m = divmod(minutes, 60)
-    return f"{h}h {m:02d}m" if h else f"{m} min"
-
-
-def _tags(item: dict, key: str, n: int = 3) -> str:
-    return ", ".join(t.get("tag", "") for t in (item.get(key) or [])[:n] if t.get("tag"))
-
-
-def _links(meta: dict, kind: str) -> list[tuple[str, str]]:
-    out = []
-    for g in meta.get("Guid") or []:
-        gid = g.get("id", "")
-        scheme, _, val = gid.partition("://")
-        if not val:
-            continue
-        if scheme == "imdb":
-            out.append(("IMDb", f"https://www.imdb.com/title/{val}/"))
-        elif scheme == "tmdb":
-            out.append(("TMDB", f"https://www.themoviedb.org/{'tv' if kind == 'episode' else 'movie'}/{val}"))
-        elif scheme == "tvdb" and kind == "episode":
-            out.append(("TVDB", f"https://thetvdb.com/dereferrer/series/{val}"))
-        elif scheme == "mbid":
-            out.append(("MusicBrainz", f"https://musicbrainz.org/release-group/{val}"))
-    order = {"IMDb": 0, "TMDB": 1, "TVDB": 2}
-    return sorted(out, key=lambda x: order.get(x[0], 9))
-
-
-def _episode_ranges(numbers: list[int]) -> str:
-    nums = sorted(set(numbers))
-    parts, start, prev = [], None, None
-    for n in nums + [None]:
-        if start is None:
-            start = prev = n
-        elif n is not None and n == prev + 1:
-            prev = n
-        else:
-            parts.append(f"E{start:02d}" if start == prev else f"E{start:02d}–E{prev:02d}")
-            start = prev = n
-    return ", ".join(parts)
-
-
-# ---------------------------------------------------------------- Gruppierung
-def group_items(items: list[dict], section_type: str, group_episodes: bool) -> list[list[dict]]:
-    if section_type != "show" or not group_episodes:
+def group_items(items: list[dict], section_type: str, by_season: bool) -> list[list[dict]]:
+    if section_type != "show" or not by_season:
         return [[i] for i in items]
     groups: "OrderedDict[tuple, list[dict]]" = OrderedDict()
     for i in items:
-        key = (i.get("grandparentRatingKey"), i.get("parentIndex"))
-        groups.setdefault(key, []).append(i)
+        groups.setdefault((i.get("grandparentRatingKey"), i.get("parentIndex")), []).append(i)
     return [sorted(g, key=lambda x: int(x.get("index") or 0)) for g in groups.values()]
 
 
-async def build_message(plex: Plex, group: list[dict], section: dict, settings: dict) -> Message:
+async def make_message(plex: Plex, ctx: Context, settings: dict, footer: str,
+                       template: str | None = None, html_mode: bool | None = None) -> Message:
     opts = settings["options"]
-    tpl = settings["templates"]
-    first = group[0]
-    lib = section["title"]
-
-    if section["type"] == "movie":
-        kind = "movie"
-        values = {
-            "title": first.get("title", ""), "year": first.get("year", ""),
-            "summary": _short(first.get("summary")), "resolution": _resolution(first),
-            "duration": _duration(first.get("duration")), "genres": _tags(first, "Genre"),
-            "rating": first.get("contentRating", ""), "studio": first.get("studio", ""),
-            "library": lib,
-        }
-        link_meta, poster_path = first, first.get("thumb")
-
-    elif section["type"] == "show":
-        kind = "episode"
-        show = {}
-        if first.get("grandparentRatingKey"):
-            try:
-                show = await plex.metadata(str(first["grandparentRatingKey"]))
-            except PlexError:
-                show = {}
-        season = int(first.get("parentIndex") or 0)
-        eps = [int(i.get("index") or 0) for i in group]
-        single = len(group) == 1
-        se = f"S{season:02d}{_episode_ranges(eps).replace(', ', ',')}" if eps else f"S{season:02d}"
-        values = {
-            "show": first.get("grandparentTitle", ""), "season": season,
-            "episodes": _episode_ranges(eps), "se": se, "count": len(group),
-            "episode_title": first.get("title", "") if single else f"{len(group)} neue Folgen",
-            "summary": _short(first.get("summary") if single and first.get("summary") else show.get("summary")),
-            "year": show.get("year", first.get("year", "")),
-            "resolution": _resolution(first), "library": lib,
-        }
-        link_meta = show or first
-        poster_path = first.get("grandparentThumb") or show.get("thumb") or first.get("parentThumb")
-
-    else:  # Musik: Alben
-        kind = "album"
-        values = {
-            "artist": first.get("parentTitle", ""), "album": first.get("title", ""),
-            "year": first.get("year", ""), "tracks": first.get("leafCount", ""),
-            "genres": _tags(first, "Genre"), "summary": _short(first.get("summary")), "library": lib,
-        }
-        link_meta, poster_path = first, first.get("thumb")
-
-    poster = None
-    if opts.get("poster"):
-        poster = await plex.image(poster_path)
-
+    tpl = template if template is not None else settings["templates"][ctx.kind]
+    html_mode = opts["html"] if html_mode is None else html_mode
+    poster = await plex.image(ctx.poster_path) if opts.get("poster") else None
     return Message(
-        kind=kind,
-        title=render(tpl[kind]["title"], values) or values.get("title") or values.get("show") or "Neu",
-        body=render(tpl[kind]["body"], values),
-        links=_links(link_meta, kind) if opts.get("links") else [],
+        kind=ctx.kind,
+        html=render(tpl, ctx.values, html_mode) or f"<b>{ctx.values.get('title') or 'Neu'}</b>",
+        links=auto_links(ctx.values) if opts.get("links") else [],
         poster=poster,
-        footer=lib,
+        footer=footer,
     )
 
 
-# ---------------------------------------------------------------- Schleife
 class Announcer:
     def __init__(self, store: SettingsStore, db: DB):
         self.store = store
@@ -192,9 +53,12 @@ class Announcer:
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
         self.failures: dict[str, int] = {}
+        self.server: dict = {}
+        self._preview_cache: dict[tuple, tuple[float, Context, bytes | None, str]] = {}
         self.status = {"state": "start", "message": "", "last_poll": None, "next_poll": None,
-                       "last_error": None, "last_error_ts": None}
+                       "last_error": None, "last_error_ts": None, "running": False}
 
+    # ------------------------------------------------------------ Schleife
     def trigger(self) -> None:
         self.wake.set()
 
@@ -216,17 +80,30 @@ class Announcer:
     def _error(self, msg: str) -> None:
         self.status.update(state="error", message=msg, last_error=msg, last_error_ts=int(time.time()))
 
-    async def poll(self) -> None:
+    async def poll(self, only: list[str] | None = None) -> None:
         async with self.lock:
-            await self._poll()
+            self.status["running"] = True
+            try:
+                await self._poll(only)
+            finally:
+                self.status["running"] = False
 
-    async def _poll(self) -> None:
+    async def _server(self, plex: Plex) -> dict:
+        if not self.server:
+            try:
+                self.server = await plex.identity()
+            except PlexError:
+                return {}
+        return self.server
+
+    async def _poll(self, only: list[str] | None) -> None:
         s = self.store.get()
         self.status["last_poll"] = int(time.time())
         if not s["plex"]["url"] or not s["plex"]["token"]:
             self.status.update(state="idle", message="Plex ist noch nicht eingerichtet")
             return
-        if not s["libraries"]:
+        libs = [k for k in s["libraries"] if only is None or k in only]
+        if not libs:
             self.status.update(state="idle", message="Keine Bibliothek ausgewählt")
             return
         targets, cfg_errors = build_targets(s["notifiers"])
@@ -237,9 +114,10 @@ class Announcer:
         sent, send_errors = 0, []
         try:
             async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+                server = await self._server(plex)
                 sections = {sec["key"]: sec for sec in await plex.sections()}
                 now = time.time()
-                for key in s["libraries"]:
+                for key in libs:
                     sec = sections.get(key)
                     if not sec:
                         continue
@@ -254,14 +132,29 @@ class Announcer:
                     done = self.db.announced_keys([str(i["ratingKey"]) for i in fresh])
                     fresh = [i for i in fresh if str(i["ratingKey"]) not in done]
                     fresh.sort(key=lambda i: int(i.get("addedAt") or 0))
+                    if not fresh:
+                        continue
 
-                    for group in group_items(fresh, sec["type"], s["options"]["group_episodes"]):
+                    cache: dict = {}
+                    smart = sec["type"] == "show" and s["options"]["tv_mode"] == "smart"
+                    by_season = sec["type"] == "show" and (smart or s["options"]["group_episodes"])
+                    for group in group_items(fresh, sec["type"], by_season):
                         if sent >= MAX_MESSAGES:
                             break
-                        err = await self._announce(plex, group, sec, s, targets)
-                        if err:
-                            send_errors.append(err)
-                        sent += 1
+                        kind, extra = SECTION_KIND[sec["type"]], []
+                        if smart:
+                            kind, extra = await self._classify(plex, group, baseline)
+                        if kind == "skip":
+                            self._mark(group, sec, "inbegriffen")
+                            continue
+                        parts = [group]
+                        if kind == "episode" and not s["options"]["group_episodes"]:
+                            parts = [[i] for i in group]
+                        for part in parts:
+                            err = await self._announce(plex, part, sec, kind, extra, s, server, targets, cache)
+                            if err:
+                                send_errors.append(err)
+                            sent += 1
         except PlexError as e:
             self._error(str(e))
             return
@@ -273,47 +166,168 @@ class Announcer:
         else:
             self.status.update(state="ok", message=f"{sent} Ankündigung(en)" if sent else "Nichts Neues")
 
-    async def _announce(self, plex: Plex, group: list[dict], sec: dict, s: dict, targets: list) -> str | None:
+    async def _classify(self, plex: Plex, group: list[dict], baseline: int) -> tuple[str, list[str]]:
+        """Neue Serie, neue Staffel oder neue Folge(n)?"""
+        first = group[0]
+        show_rk, season_rk = str(first.get("grandparentRatingKey") or ""), str(first.get("parentRatingKey") or "")
+        show_key, season_key = f"show:{show_rk}", f"season:{season_rk}"
+        recent = time.time() - FOLLOW_UP
+
+        async def all_new(rk: str) -> bool:
+            if not rk:
+                return False
+            try:
+                leaves = await plex.all_leaves(rk)
+            except PlexError:
+                return False
+            return bool(leaves) and min(int(e.get("addedAt") or 0) for e in leaves) > baseline
+
+        show_at, season_at = self.db.announced_at(show_key), self.db.announced_at(season_key)
+        if show_at is None and await all_new(show_rk):
+            return "show", [show_key, season_key]
+        if show_at and show_at > recent:
+            return "skip", []
+        if season_at is None and await all_new(season_rk):
+            return "season", [season_key]
+        if season_at and season_at > recent:
+            return "skip", []
+        return "episode", []
+
+    def _mark(self, group: list[dict], sec: dict, status: str, extra: list[str] | None = None) -> None:
+        keys = [(str(i["ratingKey"]), sec["key"], int(i.get("addedAt") or 0)) for i in group]
+        keys += [(k, sec["key"], 0) for k in (extra or [])]
+        self.db.mark(keys, status)
+        for k, *_ in keys:
+            self.failures.pop(k, None)
+
+    async def _announce(self, plex: Plex, group: list[dict], sec: dict, kind: str, extra: list[str],
+                        s: dict, server: dict, targets: list, cache: dict) -> str | None:
         """Eine Gruppe verschicken. Gibt den ersten Fehler zurück (oder None)."""
-        msg = await build_message(plex, group, sec, s)
+        ctx = await build_context(plex, group, sec, kind, server, cache)
+        msg = await make_message(plex, ctx, s, sec["title"])
+        title = ctx.values.get("title", "")
         results = await send_all(targets, msg)
         errors = [e for e in results.values() if e]
-        keys = [(str(i["ratingKey"]), sec["key"], int(i.get("addedAt") or 0)) for i in group]
 
         if len(errors) < len(results):
             status = "ok" if not errors else "teilweise"
-            self.db.mark(keys, status)
-            for k, *_ in keys:
-                self.failures.pop(k, None)
-            self.db.log(msg.kind, msg.title, sec["title"], status, "; ".join(errors))
-            log.info("Angekündigt: %s (%s)", msg.title, ", ".join(n for n, e in results.items() if not e))
+            self._mark(group, sec, status, extra)
+            self.db.log(kind, title, sec["title"], status, "; ".join(errors))
+            log.info("Angekündigt [%s]: %s (%s)", kind, title, ", ".join(n for n, e in results.items() if not e))
             return errors[0] if errors else None
 
-        # alles fehlgeschlagen -> nächster Lauf versucht es erneut, nach MAX_ATTEMPTS aufgeben
-        attempts = max(self.failures.get(k, 0) for k, *_ in keys) + 1
-        for k, *_ in keys:
+        keys = [str(i["ratingKey"]) for i in group]
+        attempts = max(self.failures.get(k, 0) for k in keys) + 1
+        for k in keys:
             self.failures[k] = attempts
-        log.warning("Senden fehlgeschlagen (%s/%s): %s – %s", attempts, MAX_ATTEMPTS, msg.title, errors)
+        log.warning("Senden fehlgeschlagen (%s/%s): %s – %s", attempts, MAX_ATTEMPTS, title, errors)
         if attempts >= MAX_ATTEMPTS:
-            self.db.mark(keys, "fehler")
-            for k, *_ in keys:
-                self.failures.pop(k, None)
-            self.db.log(msg.kind, msg.title, sec["title"], "fehler", "; ".join(errors))
+            self._mark(group, sec, "fehler", extra)
+            self.db.log(kind, title, sec["title"], "fehler", "; ".join(errors))
         return errors[0]
 
-    async def preview(self, section_key: str) -> tuple[Message, dict]:
-        """Neuesten Eintrag einer Bibliothek als Test schicken (wird nicht abgehakt)."""
+    # ------------------------------------------------------------ Vorschau & Test
+    @staticmethod
+    def _cluster(items: list[dict], anchor: dict) -> list[dict]:
+        """Folgen derselben Staffel, die etwa zeitgleich mit `anchor` hinzugefügt wurden."""
+        at = int(anchor.get("addedAt") or 0)
+        same = [i for i in items
+                if i.get("parentRatingKey") == anchor.get("parentRatingKey")
+                and abs(int(i.get("addedAt") or 0) - at) <= 3600]
+        return sorted(same, key=lambda x: int(x.get("index") or 0))
+
+    async def preview_items(self, section_key: str) -> list[dict]:
+        """Auswahl für die Vorschau: die neuesten Einträge (Folgen als Staffel-Pakete)."""
         s = self.store.get()
-        targets, cfg_errors = build_targets(s["notifiers"])
-        if not targets:
-            raise PlexError(cfg_errors[0] if cfg_errors else "Kein Ziel aktiv")
         async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
             sec = next((x for x in await plex.sections() if x["key"] == section_key), None)
             if not sec:
                 raise PlexError("Bibliothek nicht gefunden")
-            items = await plex.recent(section_key, sec["type"], 30)
+            items = await plex.recent(section_key, sec["type"], 60)
+        out, seen = [], set()
+        for i in items:
+            if sec["type"] == "show":
+                cl = self._cluster(items, i)
+                sig = tuple(x["ratingKey"] for x in cl)
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                rng = episode_ranges([int(x.get("index") or 0) for x in cl]).replace(", ", ",")
+                label = f"{i.get('grandparentTitle', '')} – S{int(i.get('parentIndex') or 0):02d}{rng}"
+            elif sec["type"] == "artist":
+                label = f"{i.get('parentTitle', '')} – {i.get('title', '')}"
+            else:
+                label = f"{i.get('title', '')}" + (f" ({i['year']})" if i.get("year") else "")
+            out.append({"key": str(i["ratingKey"]), "label": label})
+            if len(out) >= 15:
+                break
+        return out
+
+    async def preview_context(self, section_key: str, kind: str | None = None,
+                              item: str | None = None) -> tuple[Context, bytes | None, str]:
+        """Neuesten (oder gewählten) Eintrag als Kontext (60 s zwischengespeichert)."""
+        s = self.store.get()
+        cache_key = (section_key, kind, item, s["options"]["group_episodes"])
+        hit = self._preview_cache.get(cache_key)
+        if hit and time.time() - hit[0] < 60:
+            return hit[1], hit[2], hit[3]
+        async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+            server = await self._server(plex)
+            sec = next((x for x in await plex.sections() if x["key"] == section_key), None)
+            if not sec:
+                raise PlexError("Bibliothek nicht gefunden")
+            items = await plex.recent(section_key, sec["type"], 60)
             if not items:
                 raise PlexError("Bibliothek ist leer")
-            group = group_items(items, sec["type"], s["options"]["group_episodes"])[0]
-            msg = await build_message(plex, group, sec, s)
-        return msg, await send_all(targets, msg)
+            anchor = next((i for i in items if str(i["ratingKey"]) == str(item)), items[0]) if item else items[0]
+            default = SECTION_KIND[sec["type"]]
+            kind = kind if kind and (sec["type"] == "show") == (kind in ("show", "season", "episode")) else default
+            if sec["type"] == "show":
+                group = self._cluster(items, anchor)
+                if kind == "episode" and not s["options"]["group_episodes"]:
+                    group = [anchor]
+            else:
+                group = [anchor]
+            ctx = await build_context(plex, group, sec, kind, server)
+            poster = await plex.image(ctx.poster_path)
+        self._preview_cache[cache_key] = (time.time(), ctx, poster, sec["title"])
+        if len(self._preview_cache) > 100:
+            self._preview_cache.clear()
+        return ctx, poster, sec["title"]
+
+    def preview_message(self, ctx: Context, poster: bytes | None, footer: str,
+                        template: str | None, html_mode: bool | None, settings: dict | None = None) -> Message:
+        s = settings or self.store.get()
+        tpl = template if template is not None else s["templates"][ctx.kind]
+        mode = s["options"]["html"] if html_mode is None else html_mode
+        return Message(
+            kind=ctx.kind,
+            html=render(tpl, ctx.values, mode) or "<b>(leer)</b>",
+            links=auto_links(ctx.values) if s["options"].get("links") else [],
+            poster=poster,
+            footer=footer,
+        )
+
+    async def test_send(self, section_keys: list[str]) -> list[dict]:
+        """Neuesten Eintrag je Bibliothek an alle aktiven Ziele schicken (ohne Abhaken)."""
+        s = self.store.get()
+        targets, cfg_errors = build_targets(s["notifiers"])
+        if not targets:
+            raise PlexError(cfg_errors[0] if cfg_errors else "Kein Ziel aktiv")
+        out = []
+        for key in section_keys:
+            self._preview_cache.clear()
+            try:
+                ctx, poster, lib = await self.preview_context(key)
+            except PlexError as e:
+                out.append({"library": key, "title": "", "results": {"Plex": str(e)}})
+                continue
+            msg = self.preview_message(ctx, poster, lib, None, None, s)
+            out.append({"library": lib, "title": ctx.values.get("title", ""), "results": await send_all(targets, msg)})
+        return out
+
+    async def scan(self, section_keys: list[str]) -> None:
+        s = self.store.get()
+        async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+            for key in section_keys:
+                await plex.refresh(key)
