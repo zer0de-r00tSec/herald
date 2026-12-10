@@ -185,36 +185,31 @@ def _draft(data: dict) -> dict:
 
 
 async def _preview(data: dict):
-    section = str(data.get("section") or "")
-    if not section:
-        _fail("Bibliothek wählen")
+    kind = data.get("kind")
+    if kind not in DEFAULT_TEMPLATES:
+        _fail("Unbekannter Typ")
     s = _draft(data)
     try:
-        ctx, poster, lib = await announcer.preview_context(section, data.get("kind"), data.get("item") or None)
-    except PlexError as e:
-        _fail(str(e))
+        seed = int(data.get("seed") or 0)
+    except (TypeError, ValueError):
+        seed = 0
+    ctx, poster, lib, real = await announcer.preview_context(kind, seed)
     tpl = data.get("template")
     html_mode = data.get("html")
     msg = announcer.preview_message(ctx, poster if s["options"].get("poster") else None, lib,
                                     tpl if isinstance(tpl, str) else None,
                                     bool(html_mode) if html_mode is not None else None, s)
-    return ctx, msg
-
-
-@app.get("/api/preview/items")
-async def preview_items(section: str):
-    try:
-        return {"items": await announcer.preview_items(section)}
-    except PlexError as e:
-        _fail(str(e))
+    return ctx, msg, real
 
 
 @app.post("/api/preview/render")
 async def preview_render(data: dict = Body(...)):
-    ctx, msg = await _preview(data)
+    ctx, msg, real = await _preview(data)
     title, md = msg.title_and_markdown()
     return {
         "kind": ctx.kind,
+        "real": real,
+        "library": msg.footer,
         "item": ctx.values.get("title", ""),
         "values": ctx.values,
         "poster": ("data:image/jpeg;base64," + base64.b64encode(msg.poster).decode()) if msg.poster else None,
@@ -225,7 +220,7 @@ async def preview_render(data: dict = Body(...)):
 
 @app.post("/api/preview/send")
 async def preview_send(data: dict = Body(...)):
-    ctx, msg = await _preview(data)
+    ctx, msg, _ = await _preview(data)
     targets, cfg_errors = build_targets(store.get()["notifiers"])
     if not targets:
         _fail(cfg_errors[0] if cfg_errors else "Kein Ziel aktiv")

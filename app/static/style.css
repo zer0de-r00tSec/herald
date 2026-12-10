@@ -116,7 +116,7 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
 .pv-tabs{display:flex;gap:4px;align-items:center}
 .pv-tabs button{padding:4px 10px;font-size:12px;background:transparent;border-color:transparent;color:var(--muted)}
 .pv-tabs button.on{background:var(--panel2);border-color:var(--line);color:var(--text)}
-.pv-state{margin-left:auto;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv-state{margin-left:auto;margin-right:4px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pv-tg{background:#182533;border-radius:12px;overflow:hidden;max-width:420px}
 .pv-poster{display:block;width:100%;max-height:340px;object-fit:cover}
 .pv-text{padding:10px 12px;white-space:pre-wrap;word-wrap:break-word;font-size:14px;line-height:1.45}
@@ -132,3 +132,5 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
 .dc-thumb{width:80px;height:120px;object-fit:cover;border-radius:4px;flex:none}
 .pv-item{font-size:12px}
 @media (max-width:900px){.tpl-grid{grid-template-columns:1fr}.tpl-edit textarea{min-height:220px}}
+.reroll{padding:3px 9px;font-size:12px;background:transparent;color:var(--muted)}
+.reroll:hover{color:var(--text)}

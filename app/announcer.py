@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections import OrderedDict
 
 from .config import SettingsStore
-from .context import Context, auto_links, build_context, episode_ranges
+from .context import Context, auto_links, build_context, sample_context
 from .db import DB
 from .notifiers import Message, build_targets, send_all
 from .plex import Plex, PlexError
@@ -54,7 +55,7 @@ class Announcer:
         self.lock = asyncio.Lock()
         self.failures: dict[str, int] = {}
         self.server: dict = {}
-        self._preview_cache: dict[tuple, tuple[float, Context, bytes | None, str]] = {}
+        self._preview_cache: dict[tuple, tuple[float, tuple]] = {}
         self.status = {"state": "start", "message": "", "last_poll": None, "next_poll": None,
                        "last_error": None, "last_error_ts": None, "running": False}
 
@@ -236,64 +237,62 @@ class Announcer:
                 and abs(int(i.get("addedAt") or 0) - at) <= 3600]
         return sorted(same, key=lambda x: int(x.get("index") or 0))
 
-    async def preview_items(self, section_key: str) -> list[dict]:
-        """Auswahl für die Vorschau: die neuesten Einträge (Folgen als Staffel-Pakete)."""
-        s = self.store.get()
-        async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
-            sec = next((x for x in await plex.sections() if x["key"] == section_key), None)
-            if not sec:
-                raise PlexError("Bibliothek nicht gefunden")
-            items = await plex.recent(section_key, sec["type"], 60)
+    def _anchors(self, items: list[dict], section_type: str) -> list[list[dict]]:
+        """Mögliche Beispiel-Gruppen: Filme/Alben einzeln, Folgen als zeitgleiche Staffel-Pakete."""
+        if section_type != "show":
+            return [[i] for i in items]
         out, seen = [], set()
         for i in items:
-            if sec["type"] == "show":
-                cl = self._cluster(items, i)
-                sig = tuple(x["ratingKey"] for x in cl)
-                if sig in seen:
-                    continue
+            cl = self._cluster(items, i)
+            sig = tuple(x["ratingKey"] for x in cl)
+            if sig not in seen:
                 seen.add(sig)
-                rng = episode_ranges([int(x.get("index") or 0) for x in cl]).replace(", ", ",")
-                label = f"{i.get('grandparentTitle', '')} – S{int(i.get('parentIndex') or 0):02d}{rng}"
-            elif sec["type"] == "artist":
-                label = f"{i.get('parentTitle', '')} – {i.get('title', '')}"
-            else:
-                label = f"{i.get('title', '')}" + (f" ({i['year']})" if i.get("year") else "")
-            out.append({"key": str(i["ratingKey"]), "label": label})
-            if len(out) >= 15:
-                break
+                out.append(cl)
         return out
 
-    async def preview_context(self, section_key: str, kind: str | None = None,
-                              item: str | None = None) -> tuple[Context, bytes | None, str]:
-        """Neuesten (oder gewählten) Eintrag als Kontext (60 s zwischengespeichert)."""
+    async def _context_from(self, plex: Plex, sec: dict, kind: str, pick, s: dict
+                            ) -> tuple[Context, bytes | None, str] | None:
+        items = await plex.recent(sec["key"], sec["type"], 60)
+        groups = self._anchors(items, sec["type"])
+        if not groups:
+            return None
+        group = pick(groups)
+        if kind == "episode" and not s["options"]["group_episodes"]:
+            group = group[:1]
+        ctx = await build_context(plex, group, sec, kind, await self._server(plex))
+        return ctx, await plex.image(ctx.poster_path), sec["title"]
+
+    async def preview_context(self, kind: str, seed: int = 0) -> tuple[Context, bytes | None, str, bool]:
+        """Zufälliges passendes Beispiel aus Plex (stabil je seed), sonst erfundene Werte.
+        Rückgabe: (Kontext, Poster, Bibliothek, echt?)"""
         s = self.store.get()
-        cache_key = (section_key, kind, item, s["options"]["group_episodes"])
+        cache_key = (kind, seed, s["options"]["group_episodes"])
         hit = self._preview_cache.get(cache_key)
-        if hit and time.time() - hit[0] < 60:
-            return hit[1], hit[2], hit[3]
-        async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
-            server = await self._server(plex)
-            sec = next((x for x in await plex.sections() if x["key"] == section_key), None)
-            if not sec:
-                raise PlexError("Bibliothek nicht gefunden")
-            items = await plex.recent(section_key, sec["type"], 60)
-            if not items:
-                raise PlexError("Bibliothek ist leer")
-            anchor = next((i for i in items if str(i["ratingKey"]) == str(item)), items[0]) if item else items[0]
-            default = SECTION_KIND[sec["type"]]
-            kind = kind if kind and (sec["type"] == "show") == (kind in ("show", "season", "episode")) else default
-            if sec["type"] == "show":
-                group = self._cluster(items, anchor)
-                if kind == "episode" and not s["options"]["group_episodes"]:
-                    group = [anchor]
-            else:
-                group = [anchor]
-            ctx = await build_context(plex, group, sec, kind, server)
-            poster = await plex.image(ctx.poster_path)
-        self._preview_cache[cache_key] = (time.time(), ctx, poster, sec["title"])
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+        result = None
+        if s["plex"]["url"] and s["plex"]["token"]:
+            want = {"movie": "movie", "album": "artist"}.get(kind, "show")
+            rnd = random.Random(seed)
+            try:
+                async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+                    secs = [x for x in await plex.sections() if x["type"] == want]
+                    secs.sort(key=lambda x: x["key"] not in s["libraries"])
+                    enabled = [x for x in secs if x["key"] in s["libraries"]] or secs
+                    rnd.shuffle(enabled)
+                    for sec in enabled:
+                        got = await self._context_from(plex, sec, kind, rnd.choice, s)
+                        if got:
+                            result = (*got, True)
+                            break
+            except PlexError:
+                result = None
+        if result is None:
+            result = (sample_context(kind), None, "Beispiel", False)
+        self._preview_cache[cache_key] = (time.time(), result)
         if len(self._preview_cache) > 100:
             self._preview_cache.clear()
-        return ctx, poster, sec["title"]
+        return result
 
     def preview_message(self, ctx: Context, poster: bytes | None, footer: str,
                         template: str | None, html_mode: bool | None, settings: dict | None = None) -> Message:
@@ -315,15 +314,19 @@ class Announcer:
         if not targets:
             raise PlexError(cfg_errors[0] if cfg_errors else "Kein Ziel aktiv")
         out = []
-        for key in section_keys:
-            self._preview_cache.clear()
-            try:
-                ctx, poster, lib = await self.preview_context(key)
-            except PlexError as e:
-                out.append({"library": key, "title": "", "results": {"Plex": str(e)}})
-                continue
-            msg = self.preview_message(ctx, poster, lib, None, None, s)
-            out.append({"library": lib, "title": ctx.values.get("title", ""), "results": await send_all(targets, msg)})
+        async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+            sections = {x["key"]: x for x in await plex.sections()}
+            for key in section_keys:
+                sec = sections.get(key)
+                got = await self._context_from(plex, sec, SECTION_KIND[sec["type"]], lambda g: g[0], s) if sec else None
+                if not got:
+                    out.append({"library": sec["title"] if sec else key, "title": "",
+                                "results": {"Plex": "Bibliothek leer oder nicht gefunden"}})
+                    continue
+                ctx, poster, lib = got
+                msg = self.preview_message(ctx, poster if s["options"].get("poster") else None, lib, None, None, s)
+                out.append({"library": lib, "title": ctx.values.get("title", ""),
+                            "results": await send_all(targets, msg)})
         return out
 
     async def scan(self, section_keys: list[str]) -> None:

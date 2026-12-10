@@ -352,3 +352,77 @@ async def build_context(plex: Plex, group: list[dict], section: dict, kind: str,
 
     values = {k: ("" if val is None else str(val)) for k, val in v.items()}
     return Context(kind, values, poster)
+
+
+# ---------------------------------------------------------------- Beispieldaten
+def sample_context(kind: str) -> Context:
+    """Erfundene Werte für die Vorschau, wenn Plex nichts Passendes liefert."""
+    now = datetime.now()
+    v = {
+        "server_name": "Mein Plex", "library_name": {"movie": "Filme", "album": "Musik"}.get(kind, "Serien"),
+        "media_type": MEDIA_TYPE.get(kind, ""), "date": now.strftime("%d.%m.%Y"), "time": now.strftime("%H:%M"),
+        "weekday": WEEKDAYS[now.weekday()], "added_date": now.strftime("%d.%m.%Y"), "added_time": now.strftime("%H:%M"),
+        "plex_url": "https://app.plex.tv/desktop/#!/server/beispiel/details?key=%2Flibrary%2Fmetadata%2F1",
+        "rating": "8.4", "user_rating": "8.4", "critic_rating": "8.1", "audience_rating": "8.4",
+        "labels": "Favorit", "collections": "",
+        "video_resolution": "4K", "video_codec": "HEVC", "video_dynamic_range": "HDR10", "video_framerate": "24p",
+        "aspect_ratio": "2.39", "container": "mkv", "bitrate": "18.4 Mbit/s", "audio_codec": "EAC3",
+        "audio_channels": "5.1", "audio_language": "Deutsch", "audio_languages": "Deutsch, English",
+        "subtitle_languages": "Deutsch, English",
+    }
+    if kind == "movie":
+        v.update({
+            "title": "Lalala – Der Film", "original_title": "Lalala: The Movie", "sort_title": "Lalala",
+            "year": "2026", "release_date": "12.03.2026", "tagline": "Manche Melodien bleiben hängen.",
+            "summary": "Ein Musiker verliert seine Stimme und findet sie in einem kleinen Dorf wieder, "
+                       "in dem alle nur noch summen. Eine warmherzige Komödie über Mut und schiefe Töne.",
+            "studio": "Beispiel Pictures", "content_rating": "FSK 6", "genres": "Komödie, Musik", "genre": "Komödie",
+            "directors": "Erika Muster", "writers": "Max Beispiel", "actors": "Anna Probe, Ben Test, Clara Demo",
+            "actors_all": "Anna Probe, Ben Test, Clara Demo, David Platzhalter", "countries": "Deutschland",
+            "edition": "", "duration": "112", "duration_hm": "1h 52m",
+            "file_size": "18.7 GB", "file_name": "Lalala.Der.Film.2026.2160p.mkv",
+            "imdb_id": "tt0000001", "tmdb_id": "1",
+        })
+    elif kind in ("show", "season", "episode"):
+        v.update({
+            "show_name": "Die Lalala-Show", "show_year": "2024", "year": "2024",
+            "show_summary": "Eine Band, ein Tourbus und zu viele Ideen.", "network": "Beispiel TV",
+            "season_count": "3", "show_episode_count": "28", "season_num": "2", "season_num00": "02",
+            "season_name": "Staffel 2", "season_episode_count": "10", "studio": "Beispiel TV",
+            "content_rating": "FSK 12", "genres": "Comedy, Drama", "genre": "Comedy",
+            "actors": "Anna Probe, Ben Test", "actors_all": "Anna Probe, Ben Test, Clara Demo",
+            "duration": "45", "duration_hm": "45 min", "file_size": "2.1 GB",
+            "file_name": "Die.Lalala.Show.S02E05.1080p.mkv", "imdb_id": "tt0000002", "tmdb_id": "2",
+            "thetvdb_id": "2",
+        })
+        if kind == "show":
+            v.update({"title": "Die Lalala-Show", "summary": v["show_summary"]})
+        elif kind == "season":
+            v.update({"title": "Die Lalala-Show – Staffel 2",
+                      "summary": "Die Band will endlich ins Radio – und landet im Lokalfernsehen."})
+        else:
+            v.update({"title": "Die Lalala-Show – S02E05 – Der falsche Ton", "episode_num": "5",
+                      "episode_num00": "05", "episode_name": "Der falsche Ton", "episode_names": "Der falsche Ton",
+                      "episode_count": "1", "episode_range": "E05", "se": "S02E05", "air_date": "14.11.2026",
+                      "directors": "Erika Muster", "writers": "Max Beispiel",
+                      "summary": "Beim Soundcheck geht alles schief, was schiefgehen kann."})
+    else:
+        v.update({
+            "title": "Die Lalalas – Summen im Regen", "artist_name": "Die Lalalas", "album_name": "Summen im Regen",
+            "year": "2026", "release_date": "01.10.2026", "track_count": "12", "record_label": "Beispiel Records",
+            "genres": "Indie, Pop", "genre": "Indie", "summary": "Zwölf Lieder über nasse Füße und gute Laune.",
+            "musicbrainz_id": "00000000-0000-0000-0000-000000000000",
+        })
+        for k in ("video_resolution", "video_codec", "video_dynamic_range", "video_framerate", "aspect_ratio",
+                  "bitrate", "audio_codec", "audio_channels", "audio_language", "audio_languages",
+                  "subtitle_languages"):
+            v[k] = ""
+    v.setdefault("summary_full", v.get("summary", ""))
+    v.update({k: val for k, val in link_values(_fake_guids(v), kind).items() if val})
+    return Context(kind, {k: str(val) for k, val in v.items()}, None)
+
+
+def _fake_guids(v: dict) -> dict:
+    ids = [("imdb", v.get("imdb_id")), ("tmdb", v.get("tmdb_id")), ("tvdb", v.get("thetvdb_id")),
+           ("mbid", v.get("musicbrainz_id"))]
+    return {"Guid": [{"id": f"{s}://{i}"} for s, i in ids if i]}

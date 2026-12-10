@@ -98,8 +98,8 @@ Discord und ntfy zum Titel.
 - **HTML aus:** reiner Text, die erste Zeile wird fett.
 - Eine Zeile, deren Platzhalter **alle leer** sind, fällt weg – `⭐ Bewertung: <b>{rating}/10</b>` erscheint nur,
   wenn es eine Bewertung gibt. Leere `()` und doppelte `·` verschwinden ebenfalls.
-- Die Vorschau rendert mit einem echten Eintrag aus Plex (neuester oder ausgewählter) – ohne zu senden.
-  „Vorschau senden“ schickt sie an alle aktiven Ziele.
+- Die Vorschau rendert live mit einem zufälligen passenden Eintrag aus Plex (🎲 würfelt neu) – ohne zu senden.
+  Gibt es nichts Passendes, nimmt sie erfundene Beispieldaten. „Vorschau senden“ schickt sie an alle aktiven Ziele.
 
 Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steht in der WebGUI unter
 *Vorlagen → Alle Platzhalter*. Die wichtigsten:

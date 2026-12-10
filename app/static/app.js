@@ -10,7 +10,6 @@ let lastField = null;  // zuletzt fokussiertes Vorlagenfeld
 const examples = {};   // Platzhalter -> Beispielwert aus der letzten Vorschau
 
 const KIND_ICON = { movie: "🎬", show: "📺", season: "📀", episode: "🎞️", album: "🎵" };
-const KIND_LIB = { movie: "movie", show: "show", season: "show", episode: "show", album: "artist" };
 const LIB_ICON = { movie: "🎬", show: "📺", artist: "🎵" };
 
 // ------------------------------------------------------------ Helfer
@@ -130,7 +129,6 @@ function renderLibraries() {
     }));
   }
   renderRunLibs();
-  renderPreviewLibs();
 }
 
 // Übersicht: Auswahl für "Jetzt prüfen" / "Test senden"
@@ -201,11 +199,8 @@ function updateKindVisibility() {
   ["show", "season"].forEach((k) => $(`.tpl[data-kind="${k}"]`)?.classList.toggle("hidden", !smart));
 }
 
-function libsFor(kind) {
-  const type = KIND_LIB[kind];
-  const ls = libraries.filter((l) => l.type === type);
-  return [...ls.filter((l) => draft.libraries.includes(l.key)), ...ls.filter((l) => !draft.libraries.includes(l.key))];
-}
+const newSeed = () => Math.floor(Math.random() * 1e9);
+const seeds = {};
 
 function renderTemplates() {
   if (!meta) return;
@@ -215,8 +210,6 @@ function renderTemplates() {
       <div class="row tpl-head">
         <h3>${KIND_ICON[k]} ${esc(meta.kinds[k])}</h3>
         <span class="sep"></span>
-        <select class="pv-lib" title="Bibliothek für die Vorschau"></select>
-        <select class="pv-pick" title="Eintrag für die Vorschau"><option value="">neuester Eintrag</option></select>
         <button class="ghost" data-pvsend title="Diese Vorschau an alle aktiven Ziele schicken">Vorschau senden</button>
         <button class="ghost" data-reset="${k}">Standard</button>
       </div>
@@ -228,7 +221,7 @@ function renderTemplates() {
         </div>
         <div class="pv">
           <div class="pv-tabs"><button class="on" data-pv="tg">Telegram</button><button data-pv="dc">Discord / ntfy</button>
-            <span class="pv-state muted"></span></div>
+            <span class="pv-state muted"></span><button class="reroll" data-reroll title="Anderes Beispiel">🎲 anderes Beispiel</button></div>
           <div class="pv-body pv-tg"><img class="pv-poster" alt=""><div class="pv-text"></div></div>
           <div class="pv-body pv-dc hidden"><div class="dc-embed"><div class="dc-main"><div class="dc-title"></div><div class="dc-desc"></div><div class="dc-foot"></div></div><img class="dc-thumb" alt=""></div></div>
           <div class="pv-item muted"></div>
@@ -252,8 +245,7 @@ function renderTemplates() {
       $(".pv-tg", card).classList.toggle("hidden", b.dataset.pv !== "tg");
       $(".pv-dc", card).classList.toggle("hidden", b.dataset.pv !== "dc");
     }));
-    $(".pv-lib", card).addEventListener("change", () => { loadPickItems(card); schedulePreview(k, 0); });
-    $(".pv-pick", card).addEventListener("change", () => schedulePreview(k, 0));
+    $("[data-reroll]", card).addEventListener("click", () => { seeds[k] = newSeed(); schedulePreview(k, 0); });
     $("[data-pvsend]", card).addEventListener("click", (e) => busy(e.target, async () => {
       try {
         const r = await api("/api/preview/send", { method: "POST", body: previewBody(k) });
@@ -262,7 +254,6 @@ function renderTemplates() {
       } catch (err) { toast(err.message, true); }
     }));
   });
-  renderPreviewLibs();
   updateHtmlHint();
   updateKindVisibility();
   renderLegend();
@@ -280,32 +271,6 @@ function insertPlaceholder(key, fallback) {
   readField(field);
 }
 
-function renderPreviewLibs() {
-  $$(".tpl").forEach((card) => {
-    const sel = $(".pv-lib", card);
-    const ls = libsFor(card.dataset.kind);
-    const cur = sel.value;
-    sel.innerHTML = ls.length ? ls.map((l) => `<option value="${esc(l.key)}">${esc(l.title)}</option>`).join("")
-      : `<option value="">keine passende Bibliothek</option>`;
-    if (ls.some((l) => l.key === cur)) sel.value = cur;
-    $("[data-pvsend]", card).disabled = !ls.length;
-    if (sel.value !== cur) loadPickItems(card);
-  });
-}
-
-const pickCache = {};
-async function loadPickItems(card) {
-  const sec = $(".pv-lib", card).value;
-  const pick = $(".pv-pick", card);
-  pick.innerHTML = `<option value="">neuester Eintrag</option>`;
-  if (!sec) return;
-  try {
-    pickCache[sec] ??= api(`/api/preview/items?section=${encodeURIComponent(sec)}`);
-    const r = await pickCache[sec];
-    pick.innerHTML += r.items.map((i) => `<option value="${esc(i.key)}">${esc(i.label)}</option>`).join("");
-  } catch { delete pickCache[sec]; }
-}
-
 // --- Live-Vorschau
 const timers = {};
 function schedulePreview(kind, ms = 450) {
@@ -318,7 +283,8 @@ function refreshAllPreviews() {
 }
 function previewBody(kind) {
   const card = $(`.tpl[data-kind="${kind}"]`);
-  return { section: $(".pv-lib", card).value, item: $(".pv-pick", card).value, kind, template: draft.templates[kind],
+  seeds[kind] ??= newSeed();
+  return { kind, seed: seeds[kind], template: draft.templates[kind],
            html: !!draft.options.html, options: draft.options };
 }
 function mdToHtml(md) {
@@ -338,10 +304,6 @@ async function updatePreview(kind) {
   const card = $(`.tpl[data-kind="${kind}"]`);
   if (!card || card.classList.contains("hidden")) return;
   const state = $(".pv-state", card);
-  if (!$(".pv-lib", card).value) {
-    state.textContent = libraries.length ? "keine passende Bibliothek" : "Plex nicht verbunden";
-    return;
-  }
   state.textContent = "lädt …";
   try {
     const r = await api("/api/preview/render", { method: "POST", body: previewBody(kind) });
@@ -354,9 +316,9 @@ async function updatePreview(kind) {
     }
     $(".dc-title", card).textContent = r.discord.title;
     $(".dc-desc", card).innerHTML = mdToHtml(r.discord.description);
-    $(".dc-foot", card).textContent = $(".pv-lib", card).selectedOptions[0]?.textContent || "";
-    $(".pv-item", card).textContent = `Beispiel: ${r.item}` + (r.kind !== kind ? ` (als ${meta.kinds[r.kind]})` : "");
-    Object.assign(examples, r.values);
+    $(".dc-foot", card).textContent = r.library || "";
+    $(".pv-item", card).textContent = r.real ? `Beispiel aus „${r.library}“: ${r.item}` : "Erfundenes Beispiel – in Plex gibt es dafür gerade nichts Passendes";
+    if (r.real || !Object.keys(examples).length) Object.assign(examples, r.values);
     state.textContent = "";
     renderLegendExamples();
   } catch (e) {
