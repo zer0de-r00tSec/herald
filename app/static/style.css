@@ -134,3 +134,15 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
 @media (max-width:900px){.tpl-grid{grid-template-columns:1fr}.tpl-edit textarea{min-height:220px}}
 .reroll{padding:3px 9px;font-size:12px;background:transparent;color:var(--muted)}
 .reroll:hover{color:var(--text)}
+
+/* Log */
+.log-filter{width:260px}
+.log{background:var(--bg);border:1px solid var(--line);border-radius:8px;height:62vh;overflow:auto;padding:8px 10px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5}
+.log .ln{display:flex;gap:10px;white-space:pre-wrap;word-break:break-word}
+.log .ln time{color:var(--muted);flex:none}
+.log .ln b{flex:none;width:52px;font-weight:600;color:var(--muted)}
+.log .ln.INFO b{color:#60a5fa}.log .ln.WARNING b{color:var(--warn)}.log .ln.ERROR b,.log .ln.CRITICAL b{color:var(--err)}
+.log .ln.ERROR span,.log .ln.CRITICAL span{color:#fca5a5}
+.log .ln.DEBUG{opacity:.7}
+.log .ln.hidden{display:none}

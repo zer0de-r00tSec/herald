@@ -14,6 +14,7 @@
     <button data-tab="overview" class="active">Übersicht</button>
     <button data-tab="settings">Einstellungen</button>
     <button data-tab="templates">Vorlagen</button>
+    <button data-tab="log">Log</button>
   </nav>
   <div class="pill" id="statepill"><i></i><span>…</span></div>
 </header>
@@ -138,6 +139,21 @@
   </details>
 
   <div id="tpls"></div>
+</section>
+
+<!-- ============================ Log -->
+<section id="tab-log" class="tab">
+  <div class="card">
+    <div class="row">
+      <label class="inline-check"><input type="checkbox" id="log-debug" checked> Details</label>
+      <label class="inline-check"><input type="checkbox" id="log-follow" checked> Mitlaufen</label>
+      <input id="log-filter" class="log-filter" placeholder="Filtern … (z. B. Filme, Fehler)">
+      <span class="sep"></span>
+      <button id="log-run" class="primary">Jetzt prüfen</button>
+      <button id="log-clear" class="ghost">Leeren</button>
+    </div>
+    <div id="log" class="log mt"><div class="muted">Noch keine Einträge.</div></div>
+  </div>
 </section>
 </main>
 

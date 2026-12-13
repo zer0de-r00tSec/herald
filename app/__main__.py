@@ -3,6 +3,8 @@ import os
 
 import uvicorn
 
+from . import logbuf
+
 
 def main() -> None:
     logging.basicConfig(
@@ -10,6 +12,10 @@ def main() -> None:
         format="%(asctime)s %(levelname)-7s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    level = logging.getLevelName(os.environ.get("LOG_LEVEL", "INFO").upper())
+    for h in logging.getLogger().handlers:
+        h.setLevel(level)  # Konsole nach LOG_LEVEL, die Log-Ansicht der GUI bekommt trotzdem alles
+    logbuf.install()
     logging.getLogger("httpx").setLevel(logging.WARNING)  # Telegram-Token nicht ins Log
     uvicorn.run(
         "app.web:app",

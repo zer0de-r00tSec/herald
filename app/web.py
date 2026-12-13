@@ -17,11 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from .announcer import Announcer
 from .config import APP_NAME, DB_FILE, DEFAULT_TEMPLATES, VERSION, SettingsStore
 from .db import DB
+from . import logbuf
 from .notifiers import NOTIFIERS, Message, NotifyError, build_targets, send_all
 from .placeholders import IMPORTANT, KIND_LABELS, catalog_json
 from .plex import Plex, PlexError
 
 log = logging.getLogger("herald")
+logbuf.install()  # auch wenn uvicorn app.web:app direkt startet
 STATIC = Path(__file__).parent / "static"
 
 store = SettingsStore()
@@ -98,7 +100,11 @@ async def put_settings(data: dict = Body(...)):
     for key in saved["libraries"]:
         if key not in before or db.baseline(key) is None:
             db.ensure_baseline(key)
+            log.info("Bibliothek %s aktiviert – Startpunkt ist jetzt", key)
+    for key in before - set(saved["libraries"]):
+        log.info("Bibliothek %s deaktiviert – Startpunkt gelöscht", key)
     db.drop_baselines_except(saved["libraries"])
+    log.info("Einstellungen gespeichert (Prüfintervall %d s, Wartezeit %d s)", saved["interval"], saved["delay"])
     announcer.trigger()
     return saved
 
@@ -134,6 +140,17 @@ async def notify_test(name: str, cfg: dict = Body(...)):
     return {"ok": True}
 
 
+@app.get("/api/log")
+async def get_log(after: int = 0, limit: int = 500):
+    return {"lines": logbuf.ring.since(after, max(1, min(limit, 2000)))}
+
+
+@app.delete("/api/log")
+async def clear_log():
+    logbuf.ring.clear()
+    return {"ok": True}
+
+
 @app.get("/api/status")
 async def status():
     s = store.get()
@@ -162,6 +179,7 @@ async def run_now(data: dict = Body(default={})):
         note = " Plex scannt jetzt – Neues wird nach der Wartezeit angekündigt."
     if announcer.lock.locked():
         return {"ok": True, "message": "Prüfung läuft bereits." + note}
+    log.info("Manuelle Prüfung angestoßen")
     asyncio.create_task(announcer.poll(only=libs))
     return {"ok": True, "message": f"Prüfung gestartet ({len(libs)} Bibliothek(en))." + note}
 

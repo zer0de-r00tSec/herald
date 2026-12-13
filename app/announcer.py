@@ -23,6 +23,32 @@ FOLLOW_UP = 24 * 3600     # Folgen einer frisch angekündigten Serie/Staffel wer
 SECTION_KIND = {"movie": "movie", "show": "episode", "artist": "album"}
 
 
+def _ago(ts: int | float) -> str:
+    d = int(time.time() - ts)
+    if d < 0:
+        return "in der Zukunft"
+    if d < 120:
+        return f"vor {d} s"
+    if d < 7200:
+        return f"vor {d // 60} min"
+    if d < 172800:
+        return f"vor {d // 3600} h"
+    return f"vor {d // 86400} Tagen"
+
+
+def _when(ts: int | float) -> str:
+    return time.strftime("%d.%m. %H:%M:%S", time.localtime(ts))
+
+
+def _name(i: dict) -> str:
+    if i.get("type") == "episode":
+        return (f"{i.get('grandparentTitle', '?')} S{int(i.get('parentIndex') or 0):02d}"
+                f"E{int(i.get('index') or 0):02d}")
+    if i.get("type") == "album":
+        return f"{i.get('parentTitle', '?')} – {i.get('title', '?')}"
+    return f"{i.get('title', '?')}" + (f" ({i['year']})" if i.get("year") else "")
+
+
 def group_items(items: list[dict], section_type: str, by_season: bool) -> list[list[dict]]:
     if section_type != "show" or not by_season:
         return [[i] for i in items]
@@ -78,7 +104,12 @@ class Announcer:
                 pass
             self.wake.clear()
 
+    def _idle(self, msg: str) -> None:
+        log.warning("Prüfung übersprungen: %s", msg)
+        self.status.update(state="idle", message=msg)
+
     def _error(self, msg: str) -> None:
+        log.error("Fehler: %s", msg)
         self.status.update(state="error", message=msg, last_error=msg, last_error_ts=int(time.time()))
 
     async def poll(self, only: list[str] | None = None) -> None:
@@ -101,18 +132,22 @@ class Announcer:
         s = self.store.get()
         self.status["last_poll"] = int(time.time())
         if not s["plex"]["url"] or not s["plex"]["token"]:
-            self.status.update(state="idle", message="Plex ist noch nicht eingerichtet")
+            self._idle("Plex ist noch nicht eingerichtet")
             return
         libs = [k for k in s["libraries"] if only is None or k in only]
         if not libs:
-            self.status.update(state="idle", message="Keine Bibliothek ausgewählt")
+            self._idle("Keine Bibliothek ausgewählt")
             return
         targets, cfg_errors = build_targets(s["notifiers"])
         if not targets:
-            self.status.update(state="idle", message="Kein Ziel aktiv" + (f" ({cfg_errors[0]})" if cfg_errors else ""))
+            self._idle("Kein Ziel aktiv" + (f" ({cfg_errors[0]})" if cfg_errors else ""))
             return
 
         sent, send_errors = 0, []
+        log.info("Prüfung startet (%d Bibliothek(en), Ziele: %s, Wartezeit %d s)",
+                 len(libs), ", ".join(t.name for t in targets), s["delay"])
+        for e in cfg_errors:
+            log.warning("Ziel-Konfiguration: %s", e)
         try:
             async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
                 server = await self._server(plex)
@@ -121,18 +156,42 @@ class Announcer:
                 for key in libs:
                     sec = sections.get(key)
                     if not sec:
+                        log.warning("Bibliothek %s gibt es in Plex nicht (mehr) – bitte in den Einstellungen prüfen", key)
                         continue
+                    lib = sec["title"]
                     baseline = self.db.baseline(key)
                     if baseline is None:
-                        self.db.ensure_baseline(key)
+                        baseline = self.db.ensure_baseline(key)
+                        log.info("[%s] Startpunkt neu gesetzt auf %s – nur was danach dazukommt wird angekündigt",
+                                 lib, _when(baseline))
                         continue
                     items = await plex.recent(key, sec["type"], FETCH_SIZE)
-                    fresh = [i for i in items
-                             if int(i.get("addedAt") or 0) > baseline
-                             and now - int(i.get("addedAt") or 0) >= s["delay"]]
-                    done = self.db.announced_keys([str(i["ratingKey"]) for i in fresh])
-                    fresh = [i for i in fresh if str(i["ratingKey"]) not in done]
+                    if not items:
+                        log.info("[%s] Plex liefert keine Einträge", lib)
+                        continue
+
+                    newer = [i for i in items if int(i.get("addedAt") or 0) > baseline]
+                    waiting = [i for i in newer if now - int(i.get("addedAt") or 0) < s["delay"]]
+                    ready = [i for i in newer if now - int(i.get("addedAt") or 0) >= s["delay"]]
+                    done = self.db.announced_keys([str(i["ratingKey"]) for i in ready])
+                    fresh = [i for i in ready if str(i["ratingKey"]) not in done]
                     fresh.sort(key=lambda i: int(i.get("addedAt") or 0))
+
+                    top = items[0]
+                    log.info("[%s] %d geladen · neuester: %s (in Plex seit %s, %s) · Startpunkt %s · "
+                             "seit Startpunkt: %d, davon schon erledigt %d, warten noch %d, jetzt fällig %d",
+                             lib, len(items), _name(top), _when(int(top.get("addedAt") or 0)),
+                             _ago(int(top.get("addedAt") or 0)), _when(baseline),
+                             len(newer), len(done), len(waiting), len(fresh))
+                    top_at = int(top.get("addedAt") or 0)
+                    if not newer and now - top_at < 86400:
+                        log.info("[%s] '%s' kam %s, also vor dem Startpunkt (%s), und wird deshalb nicht angekündigt",
+                                 lib, _name(top), _when(top_at), _when(baseline))
+                    for i in waiting:
+                        rest = int(s["delay"] - (now - int(i.get("addedAt") or 0)))
+                        log.info("[%s] wartet noch %d s (Metadaten): %s", lib, rest, _name(i))
+                    for i in fresh:
+                        log.debug("[%s] fällig: %s (hinzugefügt %s)", lib, _name(i), _when(int(i.get("addedAt") or 0)))
                     if not fresh:
                         continue
 
@@ -141,11 +200,16 @@ class Announcer:
                     by_season = sec["type"] == "show" and (smart or s["options"]["group_episodes"])
                     for group in group_items(fresh, sec["type"], by_season):
                         if sent >= MAX_MESSAGES:
+                            log.info("Limit von %d Nachrichten erreicht – Rest folgt bei der nächsten Prüfung",
+                                     MAX_MESSAGES)
                             break
                         kind, extra = SECTION_KIND[sec["type"]], []
                         if smart:
                             kind, extra = await self._classify(plex, group, baseline)
+                            log.debug("[%s] %s → eingeordnet als %s", lib, _name(group[0]), kind)
                         if kind == "skip":
+                            log.info("[%s] %d Folge(n) von %s still abgehakt (Serie/Staffel wurde gerade angekündigt)",
+                                     lib, len(group), _name(group[0]))
                             self._mark(group, sec, "inbegriffen")
                             continue
                         parts = [group]
@@ -166,6 +230,12 @@ class Announcer:
             self.status.update(state="warn", message=cfg_errors[0])
         else:
             self.status.update(state="ok", message=f"{sent} Ankündigung(en)" if sent else "Nichts Neues")
+        if not sent:
+            log.info("Prüfung fertig: nichts zu senden")
+        elif send_errors:
+            log.warning("Prüfung fertig: %d Ankündigung(en), davon %d mit Fehler", sent, len(send_errors))
+        else:
+            log.info("Prüfung fertig: %d Ankündigung(en) verschickt", sent)
 
     async def _classify(self, plex: Plex, group: list[dict], baseline: int) -> tuple[str, list[str]]:
         """Neue Serie, neue Staffel oder neue Folge(n)?"""
@@ -334,3 +404,4 @@ class Announcer:
         async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
             for key in section_keys:
                 await plex.refresh(key)
+                log.info("Plex-Scan für Bibliothek %s angestoßen", key)

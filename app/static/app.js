@@ -72,6 +72,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
   history.replaceState(null, "", "#" + b.dataset.tab);
   if (b.dataset.tab === "templates") refreshAllPreviews();
+  if (b.dataset.tab === "log") pollLog();
 }));
 
 // ------------------------------------------------------------ Formular <-> draft
@@ -417,6 +418,59 @@ $("#test-send").addEventListener("click", (e) => busy(e.target, async () => {
     }
   } catch (err) { toast(err.message, true); }
 }));
+
+// ------------------------------------------------------------ Log
+let logLast = 0;
+const LEVEL_SHORT = { DEBUG: "debug", INFO: "info", WARNING: "warn", ERROR: "fehler", CRITICAL: "fehler" };
+function logVisible(row) {
+  const q = $("#log-filter").value.trim().toLowerCase();
+  if (row.dataset.level === "DEBUG" && !$("#log-debug").checked) return false;
+  return !q || row.dataset.search.includes(q);
+}
+function applyLogFilter() {
+  $$("#log .ln").forEach((r) => r.classList.toggle("hidden", !logVisible(r)));
+  if ($("#log-follow").checked) $("#log").scrollTop = $("#log").scrollHeight;
+}
+async function pollLog() {
+  if (!$("#tab-log").classList.contains("active")) return;
+  let r;
+  try { r = await api(`/api/log?after=${logLast}`); } catch { return; }
+  if (!r.lines.length) return;
+  const box = $("#log");
+  box.querySelector(":scope > .muted")?.remove();
+  const frag = document.createDocumentFragment();
+  for (const l of r.lines) {
+    const d = new Date(l.ts * 1000);
+    const row = document.createElement("div");
+    row.className = "ln " + l.level;
+    row.dataset.level = l.level;
+    row.dataset.search = (l.level + " " + LEVEL_SHORT[l.level] + " " + l.msg).toLowerCase();
+    row.innerHTML = `<time>${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${d.toLocaleTimeString("de-DE")}</time>`
+      + `<b>${esc(LEVEL_SHORT[l.level] || l.level)}</b><span>${esc(l.msg)}</span>`;
+    if (!logVisible(row)) row.classList.add("hidden");
+    frag.appendChild(row);
+  }
+  box.appendChild(frag);
+  logLast = r.lines[r.lines.length - 1].id;
+  while (box.children.length > 2000) box.firstChild.remove();
+  if ($("#log-follow").checked) box.scrollTop = box.scrollHeight;
+}
+["#log-debug", "#log-follow"].forEach((id) => $(id).addEventListener("change", applyLogFilter));
+$("#log-filter").addEventListener("input", debounce(applyLogFilter, 150));
+$("#log").addEventListener("scroll", () => {
+  const b = $("#log");
+  const atEnd = b.scrollHeight - b.scrollTop - b.clientHeight < 30;
+  if (!atEnd && $("#log-follow").checked) $("#log-follow").checked = false;
+});
+$("#log-clear").addEventListener("click", async () => {
+  try { await api("/api/log", { method: "DELETE" }); } catch (err) { return toast(err.message, true); }
+  $("#log").innerHTML = `<div class="muted">Noch keine Einträge.</div>`;
+});
+$("#log-run").addEventListener("click", (e) => busy(e.target, async () => {
+  try { toast((await api("/api/run", { method: "POST", body: {} })).message); } catch (err) { toast(err.message, true); }
+  setTimeout(pollLog, 800);
+}));
+setInterval(pollLog, 2000);
 
 // ------------------------------------------------------------ Start
 (async function init() {
