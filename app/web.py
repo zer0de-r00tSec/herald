@@ -170,18 +170,24 @@ async def run_now(data: dict = Body(default={})):
     libs = _libs(data)
     if not libs:
         _fail("Keine aktive Bibliothek ausgewählt")
-    note = ""
-    if data.get("scan"):
-        try:
-            await announcer.scan(libs)
-        except PlexError as e:
-            _fail(str(e))
-        note = " Plex scannt jetzt – Neues wird nach der Wartezeit angekündigt."
     if announcer.lock.locked():
-        return {"ok": True, "message": "Prüfung läuft bereits." + note}
-    log.info("Manuelle Prüfung angestoßen")
-    asyncio.create_task(announcer.poll(only=libs))
-    return {"ok": True, "message": f"Prüfung gestartet ({len(libs)} Bibliothek(en))." + note}
+        return {"ok": True, "message": "Prüfung läuft bereits."}
+    scan = bool(data.get("scan"))
+
+    async def job():
+        try:
+            if scan:
+                await announcer.scan(libs)
+            await announcer.poll(only=libs)
+        except PlexError as e:
+            log.error("Manuelle Prüfung: %s", e)
+        except Exception:
+            log.exception("Manuelle Prüfung fehlgeschlagen")
+
+    log.info("Manuelle Prüfung gestartet%s", " mit Plex-Scan" if scan else "")
+    asyncio.create_task(job())
+    return {"ok": True, "message": ("Plex scannt, danach wird geprüft." if scan
+                                    else f"Prüfung gestartet ({len(libs)} Bibliothek(en)).")}
 
 
 @app.post("/api/test-send")

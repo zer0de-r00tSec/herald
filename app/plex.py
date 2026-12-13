@@ -60,7 +60,8 @@ class Plex:
     async def sections(self) -> list[dict]:
         mc = await self._get("/library/sections")
         return [
-            {"key": str(d["key"]), "title": d.get("title", ""), "type": d.get("type", "")}
+            {"key": str(d["key"]), "title": d.get("title", ""), "type": d.get("type", ""),
+             "refreshing": bool(d.get("refreshing"))}
             for d in mc.get("Directory", [])
             if d.get("type") in ITEM_TYPE
         ]

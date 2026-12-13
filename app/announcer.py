@@ -144,7 +144,7 @@ class Announcer:
             return
 
         sent, send_errors = 0, []
-        log.info("Prüfung startet (%d Bibliothek(en), Ziele: %s, Wartezeit %d s)",
+        log.debug("Prüfung startet (%d Bibliothek(en), Ziele: %s, Wartezeit %d s)",
                  len(libs), ", ".join(t.name for t in targets), s["delay"])
         for e in cfg_errors:
             log.warning("Ziel-Konfiguration: %s", e)
@@ -159,6 +159,7 @@ class Announcer:
                         log.warning("Bibliothek %s gibt es in Plex nicht (mehr) – bitte in den Einstellungen prüfen", key)
                         continue
                     lib = sec["title"]
+                    log.info("Prüfe %s …", lib)
                     baseline = self.db.baseline(key)
                     if baseline is None:
                         baseline = self.db.ensure_baseline(key)
@@ -178,20 +179,22 @@ class Announcer:
                     fresh.sort(key=lambda i: int(i.get("addedAt") or 0))
 
                     top = items[0]
-                    log.info("[%s] %d geladen · neuester: %s (in Plex seit %s, %s) · Startpunkt %s · "
-                             "seit Startpunkt: %d, davon schon erledigt %d, warten noch %d, jetzt fällig %d",
-                             lib, len(items), _name(top), _when(int(top.get("addedAt") or 0)),
-                             _ago(int(top.get("addedAt") or 0)), _when(baseline),
-                             len(newer), len(done), len(waiting), len(fresh))
                     top_at = int(top.get("addedAt") or 0)
+                    log.debug("[%s] %d geladen · neuester: %s (%s) · Startpunkt %s · seit Startpunkt %d, "
+                              "erledigt %d, wartend %d, fällig %d",
+                              lib, len(items), _name(top), _when(top_at), _when(baseline),
+                              len(newer), len(done), len(waiting), len(fresh))
+                    if fresh:
+                        log.info("[%s] %d neu: %s", lib, len(fresh), ", ".join(_name(i) for i in fresh[:5])
+                                 + (f" … (+{len(fresh) - 5})" if len(fresh) > 5 else ""))
+                    elif not waiting:
+                        log.info("[%s] keine Änderungen (zuletzt hinzugefügt: %s, %s)", lib, _name(top), _ago(top_at))
                     if not newer and now - top_at < 86400:
-                        log.info("[%s] '%s' kam %s, also vor dem Startpunkt (%s), und wird deshalb nicht angekündigt",
-                                 lib, _name(top), _when(top_at), _when(baseline))
+                        log.warning("[%s] '%s' kam %s, also vor dem Startpunkt (%s), und wird deshalb nicht angekündigt",
+                                    lib, _name(top), _when(top_at), _when(baseline))
                     for i in waiting:
                         rest = int(s["delay"] - (now - int(i.get("addedAt") or 0)))
-                        log.info("[%s] wartet noch %d s (Metadaten): %s", lib, rest, _name(i))
-                    for i in fresh:
-                        log.debug("[%s] fällig: %s (hinzugefügt %s)", lib, _name(i), _when(int(i.get("addedAt") or 0)))
+                        log.info("[%s] neu, wartet noch %d s auf Metadaten: %s", lib, rest, _name(i))
                     if not fresh:
                         continue
 
@@ -231,7 +234,7 @@ class Announcer:
         else:
             self.status.update(state="ok", message=f"{sent} Ankündigung(en)" if sent else "Nichts Neues")
         if not sent:
-            log.info("Prüfung fertig: nichts zu senden")
+            log.info("Prüfung fertig – nichts zu senden")
         elif send_errors:
             log.warning("Prüfung fertig: %d Ankündigung(en), davon %d mit Fehler", sent, len(send_errors))
         else:
@@ -399,9 +402,20 @@ class Announcer:
                             "results": await send_all(targets, msg)})
         return out
 
-    async def scan(self, section_keys: list[str]) -> None:
+    async def scan(self, section_keys: list[str], wait: int = 600) -> None:
+        """Plex-Scan anstoßen und warten, bis Plex fertig ist (höchstens `wait` Sekunden)."""
         s = self.store.get()
         async with Plex(s["plex"]["url"], s["plex"]["token"]) as plex:
+            names = {x["key"]: x["title"] for x in await plex.sections()}
             for key in section_keys:
                 await plex.refresh(key)
-                log.info("Plex-Scan für Bibliothek %s angestoßen", key)
+                log.info("Plex scannt %s …", names.get(key, key))
+            started = time.time()
+            await asyncio.sleep(3)
+            while time.time() - started < wait:
+                busy = [x for x in await plex.sections() if x["key"] in section_keys and x.get("refreshing")]
+                if not busy:
+                    log.info("Plex-Scan fertig (%d s)", int(time.time() - started))
+                    return
+                await asyncio.sleep(3)
+            log.warning("Plex scannt nach %d s immer noch – prüfe trotzdem", wait)

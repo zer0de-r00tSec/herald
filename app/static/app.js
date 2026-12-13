@@ -72,7 +72,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
   history.replaceState(null, "", "#" + b.dataset.tab);
   if (b.dataset.tab === "templates") refreshAllPreviews();
-  if (b.dataset.tab === "log") pollLog();
+  if (b.dataset.tab === "log" || b.dataset.tab === "overview") pollLog();
 }));
 
 // ------------------------------------------------------------ Formular <-> draft
@@ -405,6 +405,7 @@ $("#run").addEventListener("click", (e) => busy(e.target, async () => {
   try {
     const r = await api("/api/run", { method: "POST", body: { libraries: selectedRunLibs(), scan: $("#run-scan").checked } });
     toast(r.message);
+    burstLog();
   } catch (err) { toast(err.message, true); }
   setTimeout(refreshStatus, 1500);
 }));
@@ -420,57 +421,121 @@ $("#test-send").addEventListener("click", (e) => busy(e.target, async () => {
 }));
 
 // ------------------------------------------------------------ Log
-let logLast = 0;
+const LEVELS = [["DEBUG", "Debug"], ["INFO", "Info"], ["WARNING", "Warnung"], ["ERROR", "Fehler"]];
 const LEVEL_SHORT = { DEBUG: "debug", INFO: "info", WARNING: "warn", ERROR: "fehler", CRITICAL: "fehler" };
-function logVisible(row) {
-  const q = $("#log-filter").value.trim().toLowerCase();
-  if (row.dataset.level === "DEBUG" && !$("#log-debug").checked) return false;
-  return !q || row.dataset.search.includes(q);
+const lvl = (l) => (l === "CRITICAL" ? "ERROR" : l);
+const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
+const logLines = [];   // alle bisher geholten Zeilen, älteste zuerst
+let logLast = 0;
+
+class LogView {
+  constructor(root, id) {
+    this.root = root;
+    this.id = id;
+    this.box = $(".log", root);
+    this.search = $(".log-filter", root);
+    this.on = new Set(store("log-lv-" + id) || ["INFO", "WARNING", "ERROR"]);
+    $(".lvls", root).innerHTML = LEVELS.map(([l, t]) =>
+      `<button data-l="${l}" class="${this.on.has(l) ? "on" : ""}"><i></i>${t} <small>0</small></button>`).join("");
+    $$(".lvls button", root).forEach((b) => b.addEventListener("click", () => {
+      const l = b.dataset.l;
+      this.on.has(l) ? this.on.delete(l) : this.on.add(l);
+      b.classList.toggle("on", this.on.has(l));
+      store("log-lv-" + id, [...this.on]);
+      this.apply();
+    }));
+    this.search.addEventListener("input", debounce(() => this.apply(), 150));
+    this.reset();
+  }
+  visible(row) {
+    const q = this.search.value.trim().toLowerCase();
+    return this.on.has(row.dataset.level) && (!q || row.dataset.search.includes(q));
+  }
+  row(l, fresh) {
+    const d = new Date(l.ts * 1000);
+    const row = document.createElement("div");
+    row.className = "ln " + l.level + (fresh ? " new" : "");
+    row.dataset.level = lvl(l.level);
+    row.dataset.search = l.msg.toLowerCase();
+    row.innerHTML = `<time>${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${d.toLocaleTimeString("de-DE")}</time>`
+      + `<b>${esc(LEVEL_SHORT[l.level] || l.level)}</b><span>${esc(l.msg)}</span>`;
+    if (!this.visible(row)) row.classList.add("hidden");
+    return row;
+  }
+  add(lines, fresh = true) {   // neueste oben
+    if (!lines.length) return;
+    const frag = document.createDocumentFragment();
+    for (let i = lines.length - 1; i >= 0; i--) frag.appendChild(this.row(lines[i], fresh));
+    this.box.prepend(frag);
+    while (this.box.children.length > 2000) this.box.lastChild.remove();
+    this.apply(false);
+  }
+  reset() {
+    this.box.innerHTML = "";
+    this.add(logLines, false);
+    this.apply();
+  }
+  apply(refilter = true) {
+    const counts = { DEBUG: 0, INFO: 0, WARNING: 0, ERROR: 0 };
+    let shown = 0;
+    $$(".ln", this.box).forEach((r) => {
+      counts[r.dataset.level]++;
+      if (refilter) r.classList.toggle("hidden", !this.visible(r));
+      if (!r.classList.contains("hidden")) shown++;
+    });
+    $$(".lvls button", this.root).forEach((b) => { $("small", b).textContent = counts[b.dataset.l]; });
+    let empty = $(".empty", this.box);
+    if (!shown && !empty) {
+      empty = document.createElement("div");
+      empty.className = "empty";
+      this.box.appendChild(empty);
+    }
+    if (empty) {
+      if (shown) empty.remove();
+      else empty.textContent = $$(".ln", this.box).length ? "Keine Einträge für diesen Filter." : "Noch keine Einträge.";
+    }
+  }
 }
-function applyLogFilter() {
-  $$("#log .ln").forEach((r) => r.classList.toggle("hidden", !logVisible(r)));
-  if ($("#log-follow").checked) $("#log").scrollTop = $("#log").scrollHeight;
-}
-async function pollLog() {
-  if (!$("#tab-log").classList.contains("active")) return;
+
+const logViews = [new LogView($("#log-main"), "main"), new LogView($("#log-ov"), "ov")];
+const logActive = () => $("#tab-log").classList.contains("active")
+  || ($("#tab-overview").classList.contains("active") && !$("#log-ov").classList.contains("hidden"));
+
+async function pollLog(force = false) {
+  if (!force && !logActive()) return;
   let r;
   try { r = await api(`/api/log?after=${logLast}`); } catch { return; }
   if (!r.lines.length) return;
-  const box = $("#log");
-  box.querySelector(":scope > .muted")?.remove();
-  const frag = document.createDocumentFragment();
-  for (const l of r.lines) {
-    const d = new Date(l.ts * 1000);
-    const row = document.createElement("div");
-    row.className = "ln " + l.level;
-    row.dataset.level = l.level;
-    row.dataset.search = (l.level + " " + LEVEL_SHORT[l.level] + " " + l.msg).toLowerCase();
-    row.innerHTML = `<time>${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${d.toLocaleTimeString("de-DE")}</time>`
-      + `<b>${esc(LEVEL_SHORT[l.level] || l.level)}</b><span>${esc(l.msg)}</span>`;
-    if (!logVisible(row)) row.classList.add("hidden");
-    frag.appendChild(row);
-  }
-  box.appendChild(frag);
+  logLines.push(...r.lines);
+  if (logLines.length > 2000) logLines.splice(0, logLines.length - 2000);
   logLast = r.lines[r.lines.length - 1].id;
-  while (box.children.length > 2000) box.firstChild.remove();
-  if ($("#log-follow").checked) box.scrollTop = box.scrollHeight;
+  logViews.forEach((v) => v.add(r.lines));
 }
-["#log-debug", "#log-follow"].forEach((id) => $(id).addEventListener("change", applyLogFilter));
-$("#log-filter").addEventListener("input", debounce(applyLogFilter, 150));
-$("#log").addEventListener("scroll", () => {
-  const b = $("#log");
-  const atEnd = b.scrollHeight - b.scrollTop - b.clientHeight < 30;
-  if (!atEnd && $("#log-follow").checked) $("#log-follow").checked = false;
-});
-$("#log-clear").addEventListener("click", async () => {
-  try { await api("/api/log", { method: "DELETE" }); } catch (err) { return toast(err.message, true); }
-  $("#log").innerHTML = `<div class="muted">Noch keine Einträge.</div>`;
-});
-$("#log-run").addEventListener("click", (e) => busy(e.target, async () => {
-  try { toast((await api("/api/run", { method: "POST", body: {} })).message); } catch (err) { toast(err.message, true); }
-  setTimeout(pollLog, 800);
-}));
 setInterval(pollLog, 2000);
+
+function setOvLog(on) {
+  $("#ov-log-toggle").checked = on;
+  $("#log-ov").classList.toggle("hidden", !on);
+  store("log-ov", on);
+  if (on) pollLog();
+}
+$("#ov-log-toggle").addEventListener("change", (e) => setOvLog(e.target.checked));
+setOvLog(store("log-ov") ?? true);
+
+$("[data-log-clear]").addEventListener("click", async () => {
+  try { await api("/api/log", { method: "DELETE" }); } catch (err) { return toast(err.message, true); }
+  logLines.length = 0;
+  logViews.forEach((v) => v.reset());
+});
+$("[data-log-run]").addEventListener("click", (e) => busy(e.target, async () => {
+  try { toast((await api("/api/run", { method: "POST", body: {} })).message); burstLog(); } catch (err) { toast(err.message, true); }
+}));
+
+// nach dem Anstoßen einer Prüfung eine Weile schneller nachsehen
+function burstLog() {
+  let n = 0;
+  const t = setInterval(() => { pollLog(true); if (++n > 40) clearInterval(t); }, 700);
+}
 
 // ------------------------------------------------------------ Start
 (async function init() {

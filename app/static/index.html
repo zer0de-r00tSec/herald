@@ -37,6 +37,14 @@
       <label class="inline-check"><input type="checkbox" id="run-scan"> Plex vorher scannen lassen</label>
       <span class="sep"></span>
       <button id="test-send" title="Schickt den neuesten Eintrag jeder gewählten Bibliothek an alle aktiven Ziele. Wird nicht als angekündigt markiert.">Neuesten Eintrag testweise senden</button>
+      <label class="inline-check"><span class="switch"><input type="checkbox" id="ov-log-toggle"><span></span></span> Log anzeigen</label>
+    </div>
+    <div class="logview mt hidden" id="log-ov">
+      <div class="row logbar">
+        <div class="lvls"></div>
+        <input class="log-filter" placeholder="Suchen …">
+      </div>
+      <div class="log"></div>
     </div>
   </div>
 
@@ -144,15 +152,16 @@
 <!-- ============================ Log -->
 <section id="tab-log" class="tab">
   <div class="card">
-    <div class="row">
-      <label class="inline-check"><input type="checkbox" id="log-debug" checked> Details</label>
-      <label class="inline-check"><input type="checkbox" id="log-follow" checked> Mitlaufen</label>
-      <input id="log-filter" class="log-filter" placeholder="Filtern … (z. B. Filme, Fehler)">
-      <span class="sep"></span>
-      <button id="log-run" class="primary">Jetzt prüfen</button>
-      <button id="log-clear" class="ghost">Leeren</button>
+    <div class="logview" id="log-main">
+      <div class="row logbar">
+        <div class="lvls"></div>
+        <input class="log-filter" placeholder="Suchen … (z. B. Filme)">
+        <span class="sep"></span>
+        <button class="primary" data-log-run>Jetzt prüfen</button>
+        <button class="ghost" data-log-clear>Leeren</button>
+      </div>
+      <div class="log tall"></div>
     </div>
-    <div id="log" class="log mt"><div class="muted">Noch keine Einträge.</div></div>
   </div>
 </section>
 </main>
