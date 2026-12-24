@@ -1,6 +1,9 @@
 """Minimaler Plex-Client – nur was für Ankündigungen gebraucht wird."""
 from __future__ import annotations
 
+import base64
+from urllib.parse import quote
+
 import httpx
 
 from .config import APP_NAME, VERSION
@@ -91,6 +94,28 @@ class Plex:
         """Alle Serien einer Bibliothek mit ihren externen IDs."""
         mc = await self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1)
         return mc.get("Metadata", [])
+
+    async def section_episodes(self, section_key: str) -> list[dict]:
+        """Alle Folgen einer Bibliothek (seitenweise, das können viele sein)."""
+        out: list[dict] = []
+        while True:
+            mc = await self._get(f"/library/sections/{section_key}/all", type=4,
+                                 **{"X-Plex-Container-Start": len(out), "X-Plex-Container-Size": 1000})
+            rows = mc.get("Metadata", [])
+            out += rows
+            if not rows or len(out) >= int(mc.get("totalSize") or 0):
+                return out
+
+    async def browse(self, path: str) -> tuple[list[str], list[str]]:
+        """Ordnerinhalt so, wie der Plex-Server ihn auf der Platte sieht: (Unterordner, Dateien)."""
+        enc = quote(base64.b64encode(path.encode()).decode(), safe="=")
+        mc = await self._get(f"/services/browse/{enc}", includeFiles=1)
+        folders, files = [], []
+        for kind, rows in mc.items():
+            for r in rows if isinstance(rows, list) else []:
+                if isinstance(r, dict) and r.get("path"):
+                    (files if kind == "File" else folders).append(r["path"])
+        return folders, files
 
     async def refresh(self, section_key: str, path: str = "") -> None:
         """Plex-Bibliotheksscan anstoßen, mit `path` nur für diesen Ordner."""

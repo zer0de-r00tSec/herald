@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import ntpath
+import posixpath
 import re
 import time
 from collections import defaultdict
@@ -37,10 +39,28 @@ def to_local(items: list[dict]) -> list[Local]:
     for i in items:
         ep = guids(i).get("tvdb", "")
         base = dict(plex_title=i.get("title") or "", plex_season=i.get("parentIndex"), plex_number=i.get("index"),
-                    tvdb_id=int(ep) if ep.isdigit() else None)
+                    tvdb_id=int(ep) if ep.isdigit() else None, duration=int(i.get("duration") or 0))
         paths = [p["file"] for m in i.get("Media") or [] for p in m.get("Part") or [] if p.get("file")]
         out += [Local(path=p, **base) for p in paths or [""]]
     return out
+
+
+_SEASON_DIR = re.compile(r"^(season|staffel|series|specials?|s)[ ._-]*\d*$", re.I)
+_VIDEO = re.compile(r"\.(mkv|mp4|m4v|avi|ts|m2ts|mov|wmv|mpe?g|webm|flv|ogm|divx|iso|vob)$", re.I)
+
+
+def show_roots(files: list[str], library: list[str]) -> list[str]:
+    """Serienordner aus den bekannten Dateien ableiten. Nie der Bibliotheksordner selbst."""
+    path = ntpath if any("\\" in f for f in files) else posixpath
+    out = []
+    for f in files:
+        d = path.dirname(f)
+        if _SEASON_DIR.match(path.basename(d)):
+            d = path.dirname(d)
+        if d and d not in out:
+            out.append(d)
+    bad = {x.rstrip("/\\") for x in library}
+    return [d for d in out if d.rstrip("/\\") not in bad and path.dirname(d) != d]
 
 
 def to_episodes(base: list[dict], langs: list[tuple[str, list[dict]]]) -> list[Episode]:
@@ -78,6 +98,8 @@ def summarize(episodes: list[Episode], res: dict, specials: bool, today: str) ->
                 row["have"] += 1
             elif e.id in res["unsure"]:
                 row["unsure"].append({**info, "why": res["unsure"][e.id][:3]})
+            elif e.id in res.get("disk", {}):  # Datei ist da, nur in Plex nicht (oder falsch) einsortiert
+                row["unsure"].append({**info, "disk": True, "why": res["disk"][e.id][:3]})
             elif e.aired and e.aired <= today:
                 row["missing"].append(info)
             else:
@@ -104,6 +126,8 @@ class Gaps:
         self.store = store
         self.db = db
         self.task: asyncio.Task | None = None
+        self._owners: dict[str, asyncio.Task] = {}
+        self._browse_warned = False
         self.progress = {"running": False, "done": 0, "total": 0, "error": ""}
 
     def start(self, libraries: list[str] | None = None, fresh: bool = False, show: str = "") -> bool:
@@ -159,20 +183,71 @@ class Gaps:
                 langs.append(("eng", await self._rows(tvdb, out["tvdb_id"], "eng", fresh)))
                 episodes = to_episodes(base, langs)
             res = await asyncio.to_thread(match, episodes, local)
+            today = date.today().isoformat()
+            if any(x["missing"] for x in summarize(episodes, res, specials, today)["seasons"]):
+                res["disk"] = await self._on_disk(plex, sec, episodes, local, res)
         except (PlexError, TvdbError) as e:
             if getattr(e, "fatal", False):
                 raise
             out["error"] = str(e)
             return out
-        out.update(summarize(episodes, res, specials, date.today().isoformat()))
+        out.update(summarize(episodes, res, specials, today))
         n = sum(len(s["missing"]) for s in out["seasons"])
         u = sum(len(s["unsure"]) for s in out["seasons"])
         log.debug("Lücken: %s – %d fehlen, %d unsicher, %d Widersprüche, %d Dateien nicht zugeordnet",
                   out["title"], n, u, len(out["conflicts"]), len(out["unknown"]))
         return out
 
+    async def _on_disk(self, plex: Plex, sec: dict, episodes: list[Episode], local: list[Local],
+                       res: dict) -> dict[int, list[str]]:
+        """Bevor etwas „fehlt“ heißt: Liegt die Datei im Serienordner, nur Plex zeigt sie nicht bei dieser Serie?"""
+        known = {l.path for l in local if l.path}
+        found: list[str] = []
+        try:
+            for root in show_roots(sorted(known), sec.get("folders") or []):
+                folders, files = await plex.browse(root)
+                found += files
+                for sub in folders:
+                    found += (await plex.browse(sub))[1]
+        except PlexError as e:
+            log.log(logging.DEBUG if self._browse_warned else logging.WARNING,
+                    "Lücken: Serienordner über Plex nicht lesbar, Prüfung auf vorhandene Dateien entfällt: %s", e)
+            self._browse_warned = True
+            return {}
+        extra = [f for f in dict.fromkeys(found) if f not in known and _VIDEO.search(f)]
+        # nur Dateien mit Folgennummer, sonst zählen Trailer und Bonusmaterial mit
+        extra = [f for f in extra if (p := parse_filename(f)).episodes or p.absolute is not None]
+        if not extra:
+            return {}
+        if sec["key"] not in self._owners:
+            self._owners[sec["key"]] = asyncio.create_task(self._load_owners(plex, sec["key"]))
+        owners = await self._owners[sec["key"]]
+        out: dict[int, list[str]] = {}
+        for f in extra:
+            hit = await asyncio.to_thread(match, episodes, local + [Local(path=f)])
+            name = re.split(r"[\\/]", f)[-1]
+            why = (f"„{name}“ liegt im Ordner, Plex führt sie aber unter {owners[f]}" if f in owners else
+                   f"„{name}“ liegt im Ordner, Plex hat sie aber nicht eingelesen. „Neu prüfen“ lässt Plex den Ordner scannen")
+            for i in hit["have"] - res["have"]:
+                out.setdefault(i, []).append(why)
+        return out
+
+    @staticmethod
+    async def _load_owners(plex: Plex, section: str) -> dict[str, str]:
+        """Datei → Folge, der Plex sie zugeordnet hat, über die ganze Bibliothek."""
+        try:
+            items = await plex.section_episodes(section)
+        except PlexError as e:
+            log.warning("Lücken: Folgenliste der Bibliothek nicht lesbar: %s", e)
+            return {}
+        return {p["file"]: f"„{i.get('grandparentTitle', '?')}“ S{int(i.get('parentIndex') or 0):02d}"
+                           f"E{int(i.get('index') or 0):02d}"
+                for i in items for m in i.get("Media") or [] for p in m.get("Part") or [] if p.get("file")}
+
     async def run(self, libraries: list[str] | None = None, fresh: bool = False) -> None:
         s = self.store.get()
+        self._owners = {}
+        self._browse_warned = False
         started = time.time()
         async with Tvdb(s["tvdb"]["key"], s["tvdb"]["pin"]) as tvdb, \
                 Plex(s["plex"]["url"], s["plex"]["token"], timeout=60) as plex:
@@ -214,6 +289,8 @@ class Gaps:
         deshalb scannt Plex vorher den Ordner dieser Serie."""
         s = self.store.get()
         self.progress["total"] = 1
+        self._owners = {}
+        self._browse_warned = False
         old = next((r for r in self.result()["shows"] if r["key"] == key), None)
         if not old:
             raise PlexError("Serie steht nicht im letzten Ergebnis – bitte einmal alles suchen")

@@ -6,12 +6,14 @@ Leitlinie: Der Folgenname im Dateinamen entscheidet, die Nummer hilft nur. Eine 
 from __future__ import annotations
 
 import difflib
+import statistics
 import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 
 FUZZY = 0.88
+LONG = 1.7   # ab dieser Länge (gemessen an den übrigen Folgen) steckt wohl mehr als eine Folge in der Datei
 
 _EXT = re.compile(r"\.[A-Za-z0-9]{2,4}$")
 _SE = re.compile(r"(?<![A-Za-z0-9])S(\d{1,4})[ ._]?E(\d{1,4})((?:-?E\d{1,4}|-\d{1,4}(?![\dA-Za-z]))*)", re.I)
@@ -45,6 +47,24 @@ def same_but_part(a: str, b: str) -> bool:
         return False
     na, nb = norm(_PART.sub("", a or "")), norm(_PART.sub("", b or ""))
     return bool(na) and na == nb
+
+
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+
+
+def later_part(a: "Episode", b: "Episode") -> bool:
+    """b setzt a fort: „Pilotfilm (1)“ und „Pilotfilm (2)“."""
+    def parts(e: "Episode") -> dict[str, int]:
+        out = {}
+        for n in e.names:
+            m = _PART.search(n)
+            if m:
+                num = re.search(r"(\d+|[ivx]+)\W*$", m[0].lower())[1]
+                out[norm(_PART.sub("", n))] = int(num) if num.isdigit() else _ROMAN.get(num, 0)
+        out.pop("", None)
+        return out
+    pa, pb = parts(a), parts(b)
+    return any(pb[k] > pa[k] for k in pa.keys() & pb.keys())
 
 
 def similar(a: str, b: str) -> bool:
@@ -124,6 +144,7 @@ class Local:
     plex_season: int | None = None
     plex_number: int | None = None
     tvdb_id: int | None = None
+    duration: int = 0     # Millisekunden, 0 = unbekannt
 
 
 @dataclass
@@ -135,6 +156,7 @@ class _Claim:
     absolute: int | None
     title: str
     guid: int | None
+    duration: int = 0
     by_num: Episode | None = None
     by_guid: Episode | None = None
     names: list[Episode] = field(default_factory=list)
@@ -172,7 +194,7 @@ def _claims(local: list[Local], by_name: dict[str, list[Episode]]) -> list[_Clai
         for l in (items if bare else items[:1]):
             out.append(_Claim(name, l.plex_season if bare else p.season,
                               l.plex_number if bare else (p.episodes[0] if p.episodes else None),
-                              p.absolute, p.title, l.tvdb_id))
+                              p.absolute, p.title, l.tvdb_id, 0 if bare else l.duration))
     return out
 
 
@@ -300,6 +322,28 @@ def match(episodes: list[Episode], local: list[Local]) -> dict:
                 unsure[i].append(f"nur die Nummer von „{c.file}“ passt, die Zählung weicht aber ab")
             if not weak:
                 unknown.append(c.file)
+
+    # 4. Doppelfolge in einer Datei, der Dateiname nennt aber nur die erste
+    lengths = [c.duration for c in claims if c.duration]
+    usual = statistics.median(lengths) if len(lengths) >= 3 else 0
+    for c in claims:
+        if not c.hit or c.number is None:
+            continue
+        ratio = c.duration / usual if usual and c.duration else 0
+        if ratio >= LONG:
+            for i in range(1, round(ratio)):
+                e = by_num.get((c.hit.season, c.hit.number + i))
+                if e is None or e.id in have:
+                    break
+                if later_part(c.hit, e):
+                    have[e.id].add(c.file)
+                else:
+                    unsure[e.id].append(f"„{c.file}“ ist etwa {round(ratio)}-mal so lang wie die übrigen, "
+                                        "vielleicht steckt die Folge mit drin")
+        elif not ratio and not _PART.search(c.title):
+            e = by_num.get((c.hit.season, c.hit.number + 1))
+            if e and e.id not in have and later_part(c.hit, e):
+                unsure[e.id].append(f"„{c.file}“ nennt keinen Teil, vielleicht stecken beide drin")
 
     return {
         "have": set(have),

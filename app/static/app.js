@@ -612,7 +612,7 @@ const missText = (n) => (n === 1 ? "es fehlt 1 Folge" : `es fehlen ${n} Folgen`)
 function gapEpisode(r, s, e, state, ign) {
   const info = [e.absolute ? `absolut ${e.absolute}` : "", e.aired ? new Date(e.aired + "T12:00").toLocaleDateString("de-DE") : "",
     e.german ? "" : "kein deutscher Titel"].filter(Boolean).join(" · ");
-  const [cls, text] = { missing: ["fehler", "fehlt"], unsure: ["teilweise", "unsicher"], ok: ["ok", "passt"] }[state];
+  const [cls, text] = { missing: ["fehler", "fehlt"], unsure: ["teilweise", e.disk ? "Datei da" : "unsicher"], ok: ["ok", "passt"] }[state];
   const key = `ok:${r.key}:${e.id}`;
   const btn = state === "missing" || !e.id ? "" : `<button class="ghost gap-hide" data-ign="${esc(key)}" title="Die Datei ist richtig: Folge als vorhanden zählen">${ign.has(key) ? "Doch nicht" : "Passt so"}</button>`;
   return `<tr><td class="when">S${epNum(s.season)}E${epNum(e.number)}</td>

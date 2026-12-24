@@ -133,6 +133,10 @@ Herald liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*.
   Der Grund steht dabei.
 - Nicht ausgestrahlte Folgen und solche ohne Datum gelten nicht als fehlend. Specials sind abschaltbar (Standard: aus).
 - Ein Zusatz wie „(2)“ oder „Teil 2“, den nur eine Seite trägt, stört nicht, solange die Nummer passt.
+- Bevor eine Folge „fehlt“ heißt, sieht Herald über Plex im Serienordner nach. Liegt die Datei dort, steht sie als
+  **Datei da** in der Liste, mit dem Grund (nicht eingelesen oder unter welcher anderen Serie).
+- Steckt eine Doppelfolge in einer Datei, die nur die erste nennt, erkennt Herald das an der Laufzeit: Bei zwei Teilen
+  derselben Geschichte („Pilotfilm (1)“, „Pilotfilm (2)“) gelten beide als vorhanden, sonst ist die zweite „unsicher“.
 - Datei korrigiert? *Neu prüfen* an der Serie lässt Plex ihren Ordner scannen und prüft nur diese Serie. Ist alles da,
   verschwindet sie aus der Liste. *Passt so* zählt eine unsichere Folge dauerhaft als vorhanden.
 - Das Ergebnis ist nach Bibliothek gruppiert (bei mehreren Ordnern je Ordner), jede Gruppe hat ihre eigene Sortierung.

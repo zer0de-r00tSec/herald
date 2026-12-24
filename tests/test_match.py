@@ -1,7 +1,7 @@
 """python -m unittest discover tests"""
 import unittest
 
-from app.gaps import folder_of, summarize
+from app.gaps import folder_of, show_roots, summarize
 from app.match import Episode, Local, match, parse_filename, same_but_part
 
 TITLES = ["Aufbruch", "Sturm", "Heimkehr", "Verrat", "Das Duell", "Nebel", "Der Schatz", "Feuer", "Eis", "Abschied"]
@@ -106,6 +106,23 @@ class Match(unittest.TestCase):
         self.assertTrue(same_but_part("Das Ende, Teil 2", "Das Ende"))
         self.assertFalse(same_but_part("Das Ende (1)", "Das Ende (2)") or same_but_part("Akte 2", "Akte"))
 
+    def test_double_length_file(self):
+        # Airwolf: Pilotfilm als eine Datei, TheTVDB führt zwei Teile
+        def files(e, title, factor):
+            out = [loc(x) for x in e if x.id not in (1, 2)] + [loc(e[0], title=title)]
+            for l in out:
+                l.duration = 2_800_000
+            out[-1].duration = int(2_800_000 * factor)
+            return out
+        e = eps()
+        e[0].names, e[1].names = ["Show - Pilotfilm (1)"], ["Show - Pilotfilm (2)"]
+        self.assertIn(2, match(e, files(e, "Show - Pilotfilm (1)", 2))["have"])
+        r = match(e, files(e, "Show - Pilotfilm (1)", 1))
+        self.assertNotIn(2, r["have"] | set(r["unsure"]))
+        self.assertIn(2, match(e, files(e, "Show - Pilotfilm", 0))["unsure"])  # Länge unbekannt
+        e = eps()  # andere Geschichte: nur ein Verdacht
+        self.assertIn(2, match(e, files(e, e[0].title, 2))["unsure"])
+
     def test_absolute_order_in_one_season(self):
         # FileBot „Absolute Order“: alles in Staffel 1 durchgezählt
         e = eps()
@@ -135,6 +152,11 @@ class Match(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_roots(self):
+        f = ["/tv/Airwolf/Season 01/a.mkv", "/tv/Airwolf/Season 04/b.mkv", "/tv/lose.mkv"]
+        self.assertEqual(show_roots(f, ["/tv"]), ["/tv/Airwolf"])
+        self.assertEqual(show_roots(["X:\\TV\\A\\Staffel 1\\a.mkv"], ["X:\\TV"]), ["X:\\TV\\A"])
+
     def test_folder(self):
         two = ["/data/serien", "/data/serien-anime"]
         self.assertEqual(folder_of(["/data/serien-anime/A/a.mkv"], two), "/data/serien-anime")
