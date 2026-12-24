@@ -42,11 +42,12 @@ WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     task = asyncio.create_task(announcer.run_forever())
-    watch = asyncio.create_task(fetcher.watch())
+    watchers = [asyncio.create_task(fetcher.watch()), asyncio.create_task(gaps.watch())]
     log.info("%s %s gestartet", APP_NAME, VERSION)
     yield
     task.cancel()
-    watch.cancel()
+    for w in watchers:
+        w.cancel()
 
 
 app = FastAPI(title=APP_NAME, version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -225,7 +226,7 @@ async def get_gaps():
 
 @app.get("/api/gaps/progress")
 async def gaps_progress():
-    return gaps.progress
+    return {**gaps.progress, "rev": gaps.rev}
 
 
 @app.post("/api/gaps/run")

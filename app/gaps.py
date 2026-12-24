@@ -22,6 +22,7 @@ log = logging.getLogger("herald")
 
 CACHE_TTL = 24 * 3600
 PARALLEL = 4
+WATCH = 300  # Sekunden zwischen zwei Blicken auf die Folgenzahlen in Plex
 _LEGACY = re.compile(r"(?:thetvdb://|hama://tvdb\d?-)(\d+)")
 
 
@@ -128,6 +129,8 @@ class Gaps:
         self.task: asyncio.Task | None = None
         self._owners: dict[str, asyncio.Task] = {}
         self._browse_warned = False
+        self.rev = 0  # zählt von selbst geprüfte Serien, damit eine offene WebGUI nachlädt
+        self._moved: dict[str, int] = {}  # Serie → neue Folgenzahl, die sich noch bestätigen muss
         self.progress = {"running": False, "done": 0, "total": 0, "error": ""}
 
     def start(self, libraries: list[str] | None = None, fresh: bool = False, show: str = "") -> bool:
@@ -163,7 +166,7 @@ class Gaps:
     async def _show(self, plex: Plex, tvdb: Tvdb, sec: dict, show: dict, specials: bool, fresh: bool) -> dict:
         out = {"key": str(show["ratingKey"]), "title": show.get("title", "?"), "year": show.get("year"),
                "library": sec["title"], "library_key": sec["key"], "folder": "",
-               "added": int(show.get("addedAt") or 0), "tvdb_id": tvdb_id(show), "error": "",
+               "added": int(show.get("addedAt") or 0), "leaves": int(show.get("leafCount") or 0), "tvdb_id": tvdb_id(show), "error": "",
                "seasons": [], "conflicts": [], "unknown": [], "shifted": False}
         try:
             local = to_local(await plex.all_leaves(out["key"]))
@@ -284,9 +287,51 @@ class Gaps:
                  sum(len(x["unsure"]) for r in shows for x in r["seasons"]),
                  sum(bool(r["error"]) for r in shows))
 
-    async def recheck(self, key: str) -> None:
+    async def watch(self) -> None:
+        while True:
+            await asyncio.sleep(WATCH)
+            try:
+                await self.tick()
+            except (PlexError, TvdbError) as e:
+                log.warning("Lücken: Neues in Plex nicht prüfbar: %s", e)
+            except Exception:
+                log.exception("Lücken: Neues in Plex nicht prüfbar")
+
+    async def tick(self) -> None:
+        """Hat eine Serie in Plex plötzlich mehr oder weniger Folgen, wird sie von selbst neu geprüft."""
+        s = self.store.get()
+        raw = json.loads(self.db.cache_get("gaps:result") or "{}")
+        rows = {r["key"]: r for r in raw.get("shows", [])}
+        if not rows or not s["tvdb"]["key"] or self.progress["running"]:
+            return
+        now: dict[str, int] = {}
+        async with Plex(s["plex"]["url"], s["plex"]["token"], timeout=60) as plex:
+            for sec in sorted({r["library_key"] for r in rows.values()}):
+                now |= {str(x["ratingKey"]): int(x.get("leafCount") or 0) for x in await plex.shows(sec)}
+        if self.progress["running"]:  # inzwischen von Hand gestartet
+            return
+        if any("leaves" not in r for r in rows.values()):  # Ergebnis von vor v0.4.1: ab jetzt zählen
+            for k, r in rows.items():
+                r.setdefault("leaves", now.get(k, 0))
+            self.db.cache_set("gaps:result", json.dumps(raw, ensure_ascii=False))
+        changed = {k: now[k] for k, r in rows.items() if k in now and now[k] != r["leaves"]}
+        # erst wenn die Zahl zweimal gleich ist: Dann ist Plex mit dem Einlesen fertig
+        ready = [k for k, n in changed.items() if self._moved.get(k) == n]
+        self._moved = {k: n for k, n in changed.items() if k not in ready}
+        if ready:
+            self.progress = {"running": True, "done": 0, "total": len(ready), "error": ""}
+            self.task = asyncio.create_task(self._job(self._auto(ready)))
+            await self.task
+
+    async def _auto(self, keys: list[str]) -> None:
+        for n, key in enumerate(keys, 1):
+            await self.recheck(key, scan=False)
+            self.progress.update(done=n, total=len(keys))
+            self.rev += 1
+
+    async def recheck(self, key: str, scan: bool = True) -> None:
         """Eine Serie nach einer Korrektur neu prüfen. Umbenanntes sieht Plex erst nach einem Scan,
-        deshalb scannt Plex vorher den Ordner dieser Serie."""
+        deshalb scannt Plex vorher den Ordner dieser Serie (nicht, wenn Plex selbst Neues gemeldet hat)."""
         s = self.store.get()
         self.progress["total"] = 1
         self._owners = {}
@@ -301,12 +346,17 @@ class Gaps:
             if not sec:
                 raise PlexError(f"Bibliothek {old['library']} gibt es in Plex nicht mehr")
             show = await plex.metadata(key)
-            for loc in show.get("Location") or []:
+            for loc in (show.get("Location") or []) if scan else []:
                 if loc.get("path"):
                     log.info("Lücken: Plex scannt %s …", loc["path"])
                     await plex.refresh(sec["key"], loc["path"])
-            await self._scan_done(plex, sec["key"])
-            row = await self._show(plex, tvdb, sec, await plex.metadata(key), s["tvdb"]["specials"], True)
+            if scan:
+                await self._scan_done(plex, sec["key"])
+                show = await plex.metadata(key)
+            row = await self._show(plex, tvdb, sec, show, s["tvdb"]["specials"], scan)
+        if row["error"] and not scan:  # altes Ergebnis behalten, der nächste Durchgang versucht es wieder
+            log.warning("Lücken: %s nicht neu geprüft: %s", row["title"], row["error"])
+            return
         raw = json.loads(self.db.cache_get("gaps:result") or "{}")
         raw["shows"] = [row if r["key"] == key else r for r in raw.get("shows", [])]
         self.db.cache_set("gaps:result", json.dumps(raw, ensure_ascii=False))
@@ -326,4 +376,4 @@ class Gaps:
     def result(self) -> dict:
         raw = self.db.cache_get("gaps:result")
         data = json.loads(raw) if raw else {"ts": None, "libraries": [], "shows": []}
-        return {**data, "ignored": self.db.gap_ignored(), "progress": self.progress}
+        return {**data, "ignored": self.db.gap_ignored(), "progress": self.progress, "rev": self.rev}

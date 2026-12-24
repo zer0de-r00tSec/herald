@@ -124,7 +124,7 @@ Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steh
 ## Lücken
 
 Der Tab *Lücken* vergleicht Serien aus Plex mit der Folgenliste von [TheTVDB](https://thetvdb.com) (Ausstrahlungsreihenfolge).
-Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Gesucht wird auf Knopfdruck.
+Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Die volle Suche startet auf Knopfdruck.
 
 - Entscheidend ist der **Folgenname im Dateinamen** (`Serie - S13E05 - Titel.mkv`), verglichen mit dem deutschen,
   dem originalen und dem englischen Titel. Nummer und Plex-Zuordnung helfen, wenn der Name fehlt oder mehrfach vorkommt.
@@ -139,6 +139,8 @@ Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVD
   derselben Geschichte („Pilotfilm (1)“, „Pilotfilm (2)“) gelten beide als vorhanden, sonst ist die zweite „unsicher“.
 - Datei korrigiert? *Neu prüfen* an der Serie lässt Plex ihren Ordner scannen und prüft nur diese Serie. Ist alles da,
   verschwindet sie aus der Liste. *Passt so* zählt eine unsichere Folge dauerhaft als vorhanden.
+- Kommen in Plex Folgen dazu oder verschwinden welche, prüft Herald die Serie nach fünf bis zehn Minuten von selbst neu.
+  Neue Serien nimmt erst die nächste volle Suche auf.
 - Das Ergebnis ist nach Bibliothek gruppiert (bei mehreren Ordnern je Ordner), jede Gruppe hat ihre eigene Sortierung.
 - Serien und Staffeln lassen sich ausblenden. Folgenlisten werden 24 Stunden zwischengespeichert.
 - Serien, zu denen Plex keine TheTVDB-ID kennt, stehen unter *Nicht prüfbar*.

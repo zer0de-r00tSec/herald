@@ -633,6 +633,12 @@ function watchGaps() {
   }, 1000);
 }
 
+// Herald prüft Serien auch von selbst neu – eine offene Liste dann nachladen
+setInterval(async () => {
+  if (gapTimer || !gapData || document.hidden || !$("#tab-gaps").classList.contains("active")) return;
+  try { if ((await api("/api/gaps/progress")).rev !== gapData.rev) loadGaps(); } catch { /* nächstes Mal */ }
+}, 30000);
+
 $("#gap-run").addEventListener("click", async () => {
   const libs = gapLibs();
   if (!libs.length) return toast("Keine Serien-Bibliothek ausgewählt", true);
