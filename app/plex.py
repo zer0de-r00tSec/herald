@@ -61,7 +61,8 @@ class Plex:
         mc = await self._get("/library/sections")
         return [
             {"key": str(d["key"]), "title": d.get("title", ""), "type": d.get("type", ""),
-             "refreshing": bool(d.get("refreshing"))}
+             "refreshing": bool(d.get("refreshing")),
+             "folders": [x["path"] for x in d.get("Location") or [] if x.get("path")]}
             for d in mc.get("Directory", [])
             if d.get("type") in ITEM_TYPE
         ]
@@ -91,10 +92,11 @@ class Plex:
         mc = await self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1)
         return mc.get("Metadata", [])
 
-    async def refresh(self, section_key: str) -> None:
-        """Plex-Bibliotheksscan anstoßen."""
+    async def refresh(self, section_key: str, path: str = "") -> None:
+        """Plex-Bibliotheksscan anstoßen, mit `path` nur für diesen Ordner."""
         try:
-            r = await self.client.get(f"/library/sections/{section_key}/refresh")
+            r = await self.client.get(f"/library/sections/{section_key}/refresh",
+                                      params={"path": path} if path else None)
         except httpx.HTTPError as e:
             raise PlexError(f"Plex nicht erreichbar: {e}") from e
         if r.status_code >= 400:

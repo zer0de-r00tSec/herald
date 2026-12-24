@@ -186,3 +186,11 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
   .gap-season td:nth-child(4){grid-row:1;grid-column:3}
   .gap-season td:only-child,.gap-season td:first-child:nth-last-child(2),.gap-season td:first-child:nth-last-child(2)+td{grid-column:1/-1}
 }
+.gap-group{margin-bottom:22px}
+.gap-group>summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;list-style:none;padding:6px 2px 10px}
+.gap-group>summary::-webkit-details-marker{display:none}
+.gap-group>summary:before{content:"▸";color:var(--muted)}.gap-group[open]>summary:before{content:"▾"}
+.gap-group>summary b{font-size:16px}
+.gap-group select{padding:5px 8px;font-size:12px}
+.gap-group .gap-show{margin-bottom:10px}
+.gap-season td .gap-hide{display:block;margin-top:6px}

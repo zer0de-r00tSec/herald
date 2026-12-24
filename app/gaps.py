@@ -73,7 +73,7 @@ def summarize(episodes: list[Episode], res: dict, specials: bool, today: str) ->
     for num, eps in sorted(by_season.items()):
         row = {"season": num, "total": 0, "have": 0, "missing": [], "unsure": []}
         for e in sorted(eps, key=lambda x: x.number):
-            info = {"number": e.number, "absolute": e.absolute, "title": e.title, "aired": e.aired, "german": e.german}
+            info = {"id": e.id, "number": e.number, "absolute": e.absolute, "title": e.title, "aired": e.aired, "german": e.german}
             if e.id in res["have"]:
                 row["have"] += 1
             elif e.id in res["unsure"]:
@@ -88,6 +88,17 @@ def summarize(episodes: list[Episode], res: dict, specials: bool, today: str) ->
     return {"seasons": seasons, "conflicts": res["conflicts"], "unknown": res["unknown"], "shifted": res["shifted"]}
 
 
+def folder_of(files: list[str], folders: list[str]) -> str:
+    """Bibliotheksordner, in dem die Serie liegt. Leer, wenn die Bibliothek nur einen hat."""
+    if len(folders) < 2:
+        return ""
+    for f in sorted(folders, key=len, reverse=True):
+        root = f.rstrip("/\\")
+        if any(p.startswith((root + "/", root + "\\")) for p in files):
+            return f
+    return ""
+
+
 class Gaps:
     def __init__(self, store: SettingsStore, db: DB):
         self.store = store
@@ -95,16 +106,16 @@ class Gaps:
         self.task: asyncio.Task | None = None
         self.progress = {"running": False, "done": 0, "total": 0, "error": ""}
 
-    def start(self, libraries: list[str] | None = None, fresh: bool = False) -> bool:
+    def start(self, libraries: list[str] | None = None, fresh: bool = False, show: str = "") -> bool:
         if self.progress["running"]:
             return False
-        self.progress = {"running": True, "done": 0, "total": 0, "error": ""}
-        self.task = asyncio.create_task(self._job(libraries, fresh))
+        self.progress = {"running": True, "done": 0, "total": 0, "error": "", "show": show}
+        self.task = asyncio.create_task(self._job(self.recheck(show) if show else self.run(libraries, fresh)))
         return True
 
-    async def _job(self, libraries: list[str] | None, fresh: bool) -> None:
+    async def _job(self, work) -> None:
         try:
-            await self.run(libraries, fresh)
+            await work
         except (PlexError, TvdbError) as e:
             self.progress["error"] = str(e)
             log.error("Lücken: %s", e)
@@ -127,13 +138,15 @@ class Gaps:
 
     async def _show(self, plex: Plex, tvdb: Tvdb, sec: dict, show: dict, specials: bool, fresh: bool) -> dict:
         out = {"key": str(show["ratingKey"]), "title": show.get("title", "?"), "year": show.get("year"),
-               "library": sec["title"], "library_key": sec["key"], "tvdb_id": tvdb_id(show), "error": "",
+               "library": sec["title"], "library_key": sec["key"], "folder": "",
+               "added": int(show.get("addedAt") or 0), "tvdb_id": tvdb_id(show), "error": "",
                "seasons": [], "conflicts": [], "unknown": [], "shifted": False}
-        if not out["tvdb_id"]:
-            out["error"] = "Plex kennt keine TheTVDB-ID zu dieser Serie"
-            return out
         try:
             local = to_local(await plex.all_leaves(out["key"]))
+            out["folder"] = folder_of([l.path for l in local], sec.get("folders") or [])
+            if not out["tvdb_id"]:
+                out["error"] = "Plex kennt keine TheTVDB-ID zu dieser Serie"
+                return out
             base, deu = await asyncio.gather(self._rows(tvdb, out["tvdb_id"], "", fresh),
                                              self._rows(tvdb, out["tvdb_id"], "deu", fresh))
             if not base:
@@ -195,6 +208,43 @@ class Gaps:
                  sum(len(x["missing"]) for r in shows for x in r["seasons"]),
                  sum(len(x["unsure"]) for r in shows for x in r["seasons"]),
                  sum(bool(r["error"]) for r in shows))
+
+    async def recheck(self, key: str) -> None:
+        """Eine Serie nach einer Korrektur neu prüfen. Umbenanntes sieht Plex erst nach einem Scan,
+        deshalb scannt Plex vorher den Ordner dieser Serie."""
+        s = self.store.get()
+        self.progress["total"] = 1
+        old = next((r for r in self.result()["shows"] if r["key"] == key), None)
+        if not old:
+            raise PlexError("Serie steht nicht im letzten Ergebnis – bitte einmal alles suchen")
+        async with Tvdb(s["tvdb"]["key"], s["tvdb"]["pin"]) as tvdb, \
+                Plex(s["plex"]["url"], s["plex"]["token"], timeout=60) as plex:
+            await tvdb.login()
+            sec = next((x for x in await plex.sections() if x["key"] == old["library_key"]), None)
+            if not sec:
+                raise PlexError(f"Bibliothek {old['library']} gibt es in Plex nicht mehr")
+            show = await plex.metadata(key)
+            for loc in show.get("Location") or []:
+                if loc.get("path"):
+                    log.info("Lücken: Plex scannt %s …", loc["path"])
+                    await plex.refresh(sec["key"], loc["path"])
+            await self._scan_done(plex, sec["key"])
+            row = await self._show(plex, tvdb, sec, await plex.metadata(key), s["tvdb"]["specials"], True)
+        raw = json.loads(self.db.cache_get("gaps:result") or "{}")
+        raw["shows"] = [row if r["key"] == key else r for r in raw.get("shows", [])]
+        self.db.cache_set("gaps:result", json.dumps(raw, ensure_ascii=False))
+        self.progress["done"] = 1
+        log.info("Lücken: %s neu geprüft – %d fehlen, %d unsicher", row["title"],
+                 sum(len(x["missing"]) for x in row["seasons"]), sum(len(x["unsure"]) for x in row["seasons"]))
+
+    @staticmethod
+    async def _scan_done(plex: Plex, section: str, wait: int = 180) -> None:
+        end = time.time() + wait
+        while time.time() < end:
+            await asyncio.sleep(3)
+            if not any(x["key"] == section and x["refreshing"] for x in await plex.sections()):
+                return
+        log.warning("Lücken: Plex scannt nach %d s immer noch – prüfe trotzdem", wait)
 
     def result(self) -> dict:
         raw = self.db.cache_get("gaps:result")

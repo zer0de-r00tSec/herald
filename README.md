@@ -132,6 +132,10 @@ Herald liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*.
 - **unsicher** statt *fehlt* heißt eine Folge, wenn sich Name, Nummer und Plex widersprechen oder der Titel nur ähnlich ist.
   Der Grund steht dabei.
 - Nicht ausgestrahlte Folgen und solche ohne Datum gelten nicht als fehlend. Specials sind abschaltbar (Standard: aus).
+- Ein Zusatz wie „(2)“ oder „Teil 2“, den nur eine Seite trägt, stört nicht, solange die Nummer passt.
+- Datei korrigiert? *Neu prüfen* an der Serie lässt Plex ihren Ordner scannen und prüft nur diese Serie. Ist alles da,
+  verschwindet sie aus der Liste. *Passt so* zählt eine unsichere Folge dauerhaft als vorhanden.
+- Das Ergebnis ist nach Bibliothek gruppiert (bei mehreren Ordnern je Ordner), jede Gruppe hat ihre eigene Sortierung.
 - Serien und Staffeln lassen sich ausblenden. Folgenlisten werden 24 Stunden zwischengespeichert.
 - Serien, zu denen Plex keine TheTVDB-ID kennt, stehen unter *Nicht prüfbar*.
 

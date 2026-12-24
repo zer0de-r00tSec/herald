@@ -19,6 +19,9 @@ _X = re.compile(r"(?<![A-Za-z0-9])(\d{1,2})x(\d{1,4})((?:-\d{1,4}(?![\dA-Za-z]))
 _ABS = re.compile(r"\s-\s(?:E|EP|Folge\s)?(\d{1,4})(?=\s-\s|$)", re.I)
 _LEAD_ABS = re.compile(r"^(\d{1,4})\s-\s(?=\S)")
 _TAG = re.compile(r"\s*(\[[^\]]*\]|\{[^}]*\})\s*$")
+# Teilnummer am Titelende: „(2)“, „(Teil 2)“, „, Teil 2“, „Part II“ – aber nicht „Akte 2“
+_PART = re.compile(r"[\s,:–-]*(?:\(\s*(?:(?:teil|part|pt\.?)\s*)?(?:\d{1,2}|[ivx]{1,4})\s*\)"
+                   r"|(?<!\w)(?:teil|part|pt\.?)\s*(?:\d{1,2}|[ivx]{1,4}))\s*$", re.I)
 _GENERIC = re.compile(r"^(episode|folge|teil|tba|tbd|unknown|unbekannt)?\d*$")
 
 
@@ -35,11 +38,20 @@ def _numbers(s: str) -> list[str]:
     return re.findall(r"\d+|\b[IVX]+\b", s or "")
 
 
+def same_but_part(a: str, b: str) -> bool:
+    """Gleicher Titel, nur eine Seite trägt eine Teilnummer: „Legenden“ und „Legenden (2)“."""
+    pa, pb = _PART.search(a or ""), _PART.search(b or "")
+    if bool(pa) == bool(pb):
+        return False
+    na, nb = norm(_PART.sub("", a or "")), norm(_PART.sub("", b or ""))
+    return bool(na) and na == nb
+
+
 def similar(a: str, b: str) -> bool:
     na, nb = norm(a), norm(b)
     if not na or not nb:
         return False
-    if na == nb:
+    if na == nb or same_but_part(a, b):
         return True
     if _numbers(a) != _numbers(b):
         return False
@@ -265,6 +277,10 @@ def match(episodes: list[Episode], local: list[Local]) -> dict:
                 continue
             if guess and all(not norm(n) for e in guess for n in e.names) and len(guess) == 1:
                 take(c, guess[0])  # TheTVDB kennt selbst noch keinen Titel
+                continue
+            part = [e for e in episodes if any(same_but_part(c.title, n) for n in e.names)]
+            if not guess and len(part) == 1:
+                take(c, part[0])  # Nummern sagen hier nichts aus, der Titel ist bis auf „(2)“ eindeutig
                 continue
             near = [e for e in episodes if e.id not in have and any(similar(c.title, n) for n in e.names)]
             for e in near:

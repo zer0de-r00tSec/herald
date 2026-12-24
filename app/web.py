@@ -229,7 +229,8 @@ async def gaps_run(data: dict = Body(default={})):
     if not store.get()["tvdb"]["key"]:
         _fail("Erst unter Einstellungen den TheTVDB-API-Key eintragen")
     libs = data.get("libraries")
-    started = gaps.start([str(k) for k in libs] if isinstance(libs, list) else None, bool(data.get("fresh")))
+    started = gaps.start([str(k) for k in libs] if isinstance(libs, list) else None, bool(data.get("fresh")),
+                         str(data.get("show") or ""))
     return {"ok": True, "message": "Suche gestartet." if started else "Suche läuft bereits."}
 
 

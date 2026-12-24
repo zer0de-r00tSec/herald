@@ -1,8 +1,8 @@
 """python -m unittest discover tests"""
 import unittest
 
-from app.gaps import summarize
-from app.match import Episode, Local, match, parse_filename
+from app.gaps import folder_of, summarize
+from app.match import Episode, Local, match, parse_filename, same_but_part
 
 TITLES = ["Aufbruch", "Sturm", "Heimkehr", "Verrat", "Das Duell", "Nebel", "Der Schatz", "Feuer", "Eis", "Abschied"]
 
@@ -91,6 +91,28 @@ class Match(unittest.TestCase):
         r = match(e, [loc(x) for x in e if x.id != 2])
         self.assertNotIn(2, r["have"] | set(r["unsure"]))
 
+    def test_part_suffix(self):
+        # Arrow S04E08: TheTVDB „… (2)“, FileBot ohne; Teil 1 ist eine Folge von The Flash
+        e = eps()
+        e[7].names = ["Legenden der Vergangenheit (2)"]
+        files = [loc(x) for x in e if x.id != 8]
+        r = match(e, files + [loc(e[7], title="Legenden der Vergangenheit")])
+        self.assertEqual((r["have"], r["unsure"]), ({x.id for x in e}, {}))
+        # beide Teile in derselben Serie, nur einer vorhanden: der andere fehlt weiterhin
+        e[8].names = ["Legenden der Vergangenheit (1)"]
+        r = match(e, [loc(x) for x in e if x.id not in (8, 9)] + [loc(e[7], title="Legenden der Vergangenheit")])
+        self.assertIn(8, r["have"])
+        self.assertNotIn(9, r["have"] | set(r["unsure"]))
+        self.assertTrue(same_but_part("Das Ende, Teil 2", "Das Ende"))
+        self.assertFalse(same_but_part("Das Ende (1)", "Das Ende (2)") or same_but_part("Akte 2", "Akte"))
+
+    def test_absolute_order_in_one_season(self):
+        # FileBot „Absolute Order“: alles in Staffel 1 durchgezählt
+        e = eps()
+        r = match(e, [Local(f"Show - S01E{x.absolute:02d} - {x.title}.mkv") for x in e if x.id != 15])
+        self.assertEqual(r["have"], {x.id for x in e} - {15})
+        self.assertFalse(r["unsure"] or r["conflicts"])
+
     def test_other_title_is_unsure(self):
         e = eps()
         r = match(e, [loc(x) for x in e if x.id != 5] + [loc(e[4], title="Ganz anderer Name")])
@@ -113,6 +135,11 @@ class Match(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    def test_folder(self):
+        two = ["/data/serien", "/data/serien-anime"]
+        self.assertEqual(folder_of(["/data/serien-anime/A/a.mkv"], two), "/data/serien-anime")
+        self.assertEqual(folder_of(["/data/serien/A/a.mkv"], two[:1]), "")
+
     def test_future_and_specials(self):
         e = [Episode(1, 1, 1, 1, "2020-01-01", ["A"]), Episode(2, 1, 2, 2, "2099-01-01", ["B"]),
              Episode(3, 1, 3, 3, "", ["C"]), Episode(4, 0, 1, None, "2020-01-01", ["D"])]

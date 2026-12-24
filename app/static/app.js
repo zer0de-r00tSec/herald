@@ -542,6 +542,7 @@ function burstLog() {
 // ------------------------------------------------------------ Lücken
 let gapData = null;
 let gapTimer = null;
+let gapBusy = "";      // Serie, die gerade einzeln geprüft wird, oder "*" bei der ganzen Suche
 const gapOpen = new Set();   // aufgeklappte Serien/Staffeln
 
 $("#tvdb-test").addEventListener("click", (e) => busy(e.target, async () => {
@@ -566,14 +567,15 @@ const gapLibs = () => $$("#gap-libs input:checked").map((x) => x.value);
 
 async function loadGaps() {
   try { gapData = await api("/api/gaps"); } catch (err) { return toast(err.message, true); }
-  renderGaps();
   gapState(gapData.progress);
+  renderGaps();
   if (gapData.progress.running) watchGaps();
 }
 
 function gapState(p) {
   $("#gap-run").disabled = p.running;
-  $("#gap-state").textContent = p.running ? `prüft … ${p.done}/${p.total || "?"} Serien`
+  gapBusy = p.running ? p.show || "*" : "";
+  $("#gap-state").textContent = p.running ? p.show ? "Plex scannt, dann wird die Serie geprüft …" : `prüft … ${p.done}/${p.total || "?"} Serien`
     : p.error ? `Fehler: ${p.error}` : gapData?.ts ? `Stand ${fmtTime(gapData.ts)} · ${gapData.libraries.join(", ")}` : "";
 }
 
@@ -597,6 +599,7 @@ $("#gap-run").addEventListener("click", async () => {
   try {
     toast((await api("/api/gaps/run", { method: "POST", body: { libraries: libs, fresh: $("#gap-fresh").checked } })).message);
     gapState({ running: true, done: 0, total: 0 });
+    renderGaps();
     watchGaps();
   } catch (err) { toast(err.message, true); }
 });
@@ -606,13 +609,24 @@ const seasonName = (n) => (n === 0 ? "Specials" : `Staffel ${n}`);
 const nEp = (n) => (n === 1 ? "1 Folge" : `${n} Folgen`);
 const missText = (n) => (n === 1 ? "es fehlt 1 Folge" : `es fehlen ${n} Folgen`);
 
-function gapEpisode(s, e, unsure) {
+function gapEpisode(r, s, e, state, ign) {
   const info = [e.absolute ? `absolut ${e.absolute}` : "", e.aired ? new Date(e.aired + "T12:00").toLocaleDateString("de-DE") : "",
     e.german ? "" : "kein deutscher Titel"].filter(Boolean).join(" · ");
-  return `<tr class="${unsure ? "unsure" : ""}"><td class="when">S${epNum(s.season)}E${epNum(e.number)}</td>
+  const [cls, text] = { missing: ["fehler", "fehlt"], unsure: ["teilweise", "unsicher"], ok: ["ok", "passt"] }[state];
+  const key = `ok:${r.key}:${e.id}`;
+  const btn = state === "missing" || !e.id ? "" : `<button class="ghost gap-hide" data-ign="${esc(key)}" title="Die Datei ist richtig: Folge als vorhanden zählen">${ign.has(key) ? "Doch nicht" : "Passt so"}</button>`;
+  return `<tr><td class="when">S${epNum(s.season)}E${epNum(e.number)}</td>
     <td>${esc(e.title || "(ohne Titel)")}${(e.why || []).map((w) => `<div class="why">${esc(w)}</div>`).join("")}</td>
-    <td class="muted">${esc(info)}</td><td><span class="badge ${unsure ? "teilweise" : "fehler"}">${unsure ? "unsicher" : "fehlt"}</span></td></tr>`;
+    <td class="muted">${esc(info)}</td><td><span class="badge ${cls}">${text}</span>${btn}</td></tr>`;
 }
+
+const GAP_SORT = {
+  name: ["Name A–Z", () => 0],
+  most: ["Meiste Lücken", (a, b) => b.miss - a.miss],
+  least: ["Wenigste Lücken", (a, b) => (a.miss || Infinity) - (b.miss || Infinity) || 0],
+  unsure: ["Unsichere zuerst", (a, b) => b.uns - a.uns],
+  added: ["Neueste Serie zuerst", (a, b) => (b.r.added || 0) - (a.r.added || 0)],
+};
 
 function renderGaps() {
   const box = $("#gap-list");
@@ -626,47 +640,88 @@ function renderGaps() {
   const ign = new Set(gapData.ignored);
   const keep = (e) => !german || e.german;
   const hideBtn = (key) => `<button class="ghost gap-hide" data-ign="${esc(key)}">${ign.has(key) ? "Einblenden" : "Ausblenden"}</button>`;
-  let complete = 0;
-  const failed = [];
-  const cards = [];
+  const det = (key, cls, head, body, open = gapOpen.has(key)) => `<details class="${cls}" data-open="${esc(key)}" ${open ? "open" : ""}><summary>${head}</summary>${body}</details>`;
+  const checkBtn = (r) => `<button class="ghost gap-hide" data-recheck="${esc(r.key)}" ${gapBusy ? "disabled" : ""} title="Nach einer Korrektur: Plex scannt den Ordner der Serie, danach wird nur sie neu geprüft">${gapBusy === r.key ? "prüft …" : "Neu prüfen"}</button>`;
+
+  const groups = new Map();   // Bibliothek (und Ordner, wenn sie mehrere hat) -> Serien
   for (const r of gapData.shows) {
+    const id = `${r.library_key}|${r.folder || ""}`;
+    if (!groups.has(id)) groups.set(id, { id, title: r.library, folder: r.folder || "", cards: [], failed: [], complete: 0 });
+    const g = groups.get(id);
     if (q && !r.title.toLowerCase().includes(q)) continue;
     if (ign.has(r.key) && !showHidden) continue;
-    if (r.error) { failed.push(r); continue; }
-    const seasons = r.seasons.filter((s) => showHidden || !ign.has(`${r.key}:${s.season}`))
-      .map((s) => ({ ...s, missing: s.missing.filter(keep), unsure: s.unsure.filter(keep) }))
-      .filter((s) => s.missing.length || s.unsure.length);
+    if (r.error) { g.failed.push(r); continue; }
+    const seasons = r.seasons.filter((s) => showHidden || !ign.has(`${r.key}:${s.season}`)).map((s) => {
+      const fine = s.unsure.filter((e) => ign.has(`ok:${r.key}:${e.id}`));
+      return { ...s, have: s.have + fine.length, fine: showHidden ? fine : [],
+               missing: s.missing.filter(keep), unsure: s.unsure.filter((e) => keep(e) && !fine.includes(e)) };
+    }).filter((s) => s.missing.length || s.unsure.length || s.fine.length);
     const miss = seasons.reduce((n, s) => n + s.missing.length, 0);
     const uns = seasons.reduce((n, s) => n + s.unsure.length, 0);
-    if (!miss && !uns && !r.conflicts.length && !r.unknown.length) { complete++; continue; }
-    const det = (key, cls, head, body) => `<details class="${cls}" data-open="${esc(key)}" ${gapOpen.has(key) ? "open" : ""}><summary>${head}</summary>${body}</details>`;
+    if (!seasons.length && !r.conflicts.length && !r.unknown.length) { g.complete++; continue; }
     const body = seasons.map((s) => {
       const key = `${r.key}:${s.season}`;
       const all = s.missing.length && !s.have && !s.unsure.length;
       const txt = [s.missing.length ? (all ? `fehlt ganz (${nEp(s.missing.length)})` : missText(s.missing.length)) : "",
-        s.unsure.length ? `${s.unsure.length} unsicher` : ""].filter(Boolean).join(", ");
-      const eps = [...s.missing.map((e) => [e, false]), ...s.unsure.map((e) => [e, true])].sort((a, b) => a[0].number - b[0].number);
+        s.unsure.length ? `${s.unsure.length} unsicher` : ""].filter(Boolean).join(", ") || "nichts offen";
+      const eps = [...s.missing.map((e) => [e, "missing"]), ...s.unsure.map((e) => [e, "unsure"]), ...s.fine.map((e) => [e, "ok"])]
+        .sort((a, b) => a[0].number - b[0].number);
       return det(key, "gap-season", `<b>${seasonName(s.season)}:</b> ${txt} <span class="muted">${s.have}/${s.total} vorhanden</span>${hideBtn(key)}`,
-        `<table>${eps.map(([e, u]) => gapEpisode(s, e, u)).join("")}</table>`);
+        `<table>${eps.map(([e, st]) => gapEpisode(r, s, e, st, ign)).join("")}</table>`);
     }).join("")
       + (r.conflicts.length ? det(r.key + ":c", "gap-season", `<b>Widersprüche:</b> ${r.conflicts.length}`,
         `<p class="muted">Gezählt wurde nach dem Folgennamen im Dateinamen.</p><table>${r.conflicts.map((c) => `<tr><td>${esc(c.file)}</td><td>Name: ${esc(c.name)}<br>${esc(c.source)}: ${esc(c.other)}</td></tr>`).join("")}</table>`) : "")
       + (r.unknown.length ? det(r.key + ":u", "gap-season", `<b>Nicht zugeordnet:</b> ${r.unknown.length} Datei(en)`,
         `<table>${r.unknown.map((f) => `<tr><td>${esc(f)}</td></tr>`).join("")}</table>`) : "");
     const sum = [miss ? missText(miss) : "", uns ? `${uns} unsicher` : ""].filter(Boolean).join(", ") || "Hinweise";
-    cards.push(det(r.key, "card gap-show", `<b>${esc(r.title)}</b> <span class="muted">${esc(r.library)}</span><span class="sep"></span><span>${sum}</span>${hideBtn(r.key)}`,
-      `<p class="muted"><a href="https://thetvdb.com/dereferrer/series/${esc(r.tvdb_id)}" target="_blank" rel="noopener">TheTVDB</a>${r.shifted ? " · Die Nummern in Dateien oder Plex weichen hier laufend von TheTVDB ab, deshalb zählt nur der Folgenname." : ""}</p>${body}`));
+    g.cards.push({ r, miss, uns, html: det(r.key, "card gap-show", `<b>${esc(r.title)}</b><span class="sep"></span><span>${sum}</span>${checkBtn(r)}${hideBtn(r.key)}`,
+      `<p class="muted"><a href="https://thetvdb.com/dereferrer/series/${esc(r.tvdb_id)}" target="_blank" rel="noopener">TheTVDB</a>${r.shifted ? " · Die Nummern in Dateien oder Plex weichen hier laufend von TheTVDB ab, deshalb zählt nur der Folgenname." : ""}</p>${body}`) });
   }
-  box.innerHTML = cards.join("")
-    + (failed.length ? `<details class="card gap-show" data-open="failed" ${gapOpen.has("failed") ? "open" : ""}><summary><b>Nicht prüfbar</b><span class="sep"></span>${failed.length} Serie(n)</summary><table>${failed.map((r) => `<tr><td>${esc(r.title)}</td><td class="muted">${esc(r.error)}</td><td>${hideBtn(r.key)}</td></tr>`).join("")}</table></details>` : "")
-    + `<div class="muted gap-foot">${complete} Serie(n) ohne Lücken${cards.length || failed.length ? "" : " · nichts anzuzeigen"}</div>`;
+
+  const sorts = store("gap-sort") || {};
+  const closed = store("gap-closed") || [];
+  const list = [...groups.values()].filter((g) => g.cards.length || g.failed.length || (g.complete && !q))
+    .sort((a, b) => a.title.localeCompare(b.title, "de") || a.folder.localeCompare(b.folder, "de"));
+  box.innerHTML = list.map((g) => {
+    const sort = GAP_SORT[sorts[g.id]] ? sorts[g.id] : "name";
+    g.cards.sort((a, b) => GAP_SORT[sort][1](a, b) || a.r.title.localeCompare(b.r.title, "de"));
+    const total = (k) => g.cards.reduce((n, c) => n + c[k], 0);
+    const sum = [`${total("miss")} fehlen`, `${total("uns")} unsicher`, `${g.complete} Serie(n) ohne Lücken`].join(" · ");
+    const failed = g.failed.length ? det("failed:" + g.id, "card gap-show", `<b>Nicht prüfbar</b><span class="sep"></span>${g.failed.length} Serie(n)`,
+      `<table>${g.failed.map((r) => `<tr><td>${esc(r.title)}</td><td class="muted">${esc(r.error)}</td><td>${checkBtn(r)} ${hideBtn(r.key)}</td></tr>`).join("")}</table>`) : "";
+    return det("g:" + g.id, "gap-group", `<b>${LIB_ICON.show} ${esc(g.title)}</b>${g.folder ? ` <span class="muted">${esc(g.folder)}</span>` : ""}
+      <span class="muted">${sum}</span><span class="sep"></span>
+      <select data-gapsort="${esc(g.id)}" title="Sortierung in diesem Ordner">${Object.entries(GAP_SORT).map(([k, [t]]) => `<option value="${k}" ${k === sort ? "selected" : ""}>${t}</option>`).join("")}</select>`,
+      g.cards.map((c) => c.html).join("") + failed, !closed.includes("g:" + g.id));
+  }).join("") || `<div class="muted gap-foot">Nichts anzuzeigen</div>`;
 }
 
+$("#gap-list").addEventListener("change", (e) => {
+  if (!e.target.dataset?.gapsort) return;
+  store("gap-sort", { ...(store("gap-sort") || {}), [e.target.dataset.gapsort]: e.target.value });
+  renderGaps();
+});
 $("#gap-list").addEventListener("toggle", (e) => {
   const k = e.target.dataset?.open;
-  if (k) e.target.open ? gapOpen.add(k) : gapOpen.delete(k);
+  if (k?.startsWith("g:")) {   // Ordner sind offen, bis man sie zuklappt
+    const c = new Set(store("gap-closed") || []);
+    e.target.open ? c.delete(k) : c.add(k);
+    store("gap-closed", [...c]);
+  } else if (k) e.target.open ? gapOpen.add(k) : gapOpen.delete(k);
 }, true);
 $("#gap-list").addEventListener("click", async (e) => {
+  if (e.target.closest("[data-gapsort]")) return;
+  const re = e.target.closest("[data-recheck]");
+  if (re) {
+    e.preventDefault();
+    try {
+      await api("/api/gaps/run", { method: "POST", body: { show: re.dataset.recheck } });
+      gapState({ running: true, done: 0, total: 1, show: re.dataset.recheck });
+      renderGaps();
+      watchGaps();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   const b = e.target.closest("[data-ign]");
   if (!b) return;
   e.preventDefault();   // nicht auf- oder zuklappen
