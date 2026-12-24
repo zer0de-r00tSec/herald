@@ -22,6 +22,7 @@ from .gaps import Gaps
 from .notifiers import NOTIFIERS, Message, NotifyError, build_targets, send_all
 from .placeholders import IMPORTANT, KIND_LABELS, catalog_json
 from .plex import Plex, PlexError
+from .sonarr import Fetcher, Sonarr, SonarrError
 from .tvdb import Tvdb, TvdbError
 
 log = logging.getLogger("herald")
@@ -32,6 +33,7 @@ store = SettingsStore()
 db = DB(DB_FILE)
 announcer = Announcer(store, db)
 gaps = Gaps(store, db)
+fetcher = Fetcher(store, db)
 
 WEB_USER = os.environ.get("WEBUI_USER", "admin")
 WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
@@ -40,9 +42,11 @@ WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     task = asyncio.create_task(announcer.run_forever())
+    watch = asyncio.create_task(fetcher.watch())
     log.info("%s %s gestartet", APP_NAME, VERSION)
     yield
     task.cancel()
+    watch.cancel()
 
 
 app = FastAPI(title=APP_NAME, version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -241,6 +245,40 @@ async def gaps_ignore(data: dict = Body(...)):
         _fail("Schlüssel fehlt")
     db.gap_ignore(key, bool(data.get("on")))
     return {"ignored": db.gap_ignored()}
+
+
+@app.post("/api/sonarr/connect")
+async def sonarr_connect(data: dict = Body(...)):
+    try:
+        async with Sonarr(str(data.get("url") or ""), str(data.get("key") or "")) as sonarr:
+            return await sonarr.options()
+    except SonarrError as e:
+        _fail(str(e))
+
+
+@app.post("/api/sonarr/search")
+async def sonarr_search(data: dict = Body(...)):
+    ids = data.get("episodes")
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        _fail("Folgen fehlen")
+    if gaps.progress["running"]:
+        _fail("Die Lückensuche läuft noch – danach noch einmal versuchen")
+    try:
+        return {"ok": True, "message": await fetcher.search(gaps.result(), str(data.get("show") or ""), ids)}
+    except SonarrError as e:
+        log.error("Sonarr: %s", e)
+        _fail(str(e))
+
+
+@app.get("/api/sonarr/orders")
+async def sonarr_orders():
+    cfg = store.get()["sonarr"]
+    if not cfg["url"] or not cfg["key"]:
+        return {"orders": {}, "error": ""}
+    try:
+        return {"orders": await fetcher.orders(), "error": ""}
+    except SonarrError as e:
+        return {"orders": {}, "error": str(e)}
 
 
 def _draft(data: dict) -> dict:

@@ -124,7 +124,7 @@ Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steh
 ## Lücken
 
 Der Tab *Lücken* vergleicht Serien aus Plex mit der Folgenliste von [TheTVDB](https://thetvdb.com) (Ausstrahlungsreihenfolge).
-Herald liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Gesucht wird auf Knopfdruck.
+Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Gesucht wird auf Knopfdruck.
 
 - Entscheidend ist der **Folgenname im Dateinamen** (`Serie - S13E05 - Titel.mkv`), verglichen mit dem deutschen,
   dem originalen und dem englischen Titel. Nummer und Plex-Zuordnung helfen, wenn der Name fehlt oder mehrfach vorkommt.
@@ -142,6 +142,21 @@ Herald liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*.
 - Das Ergebnis ist nach Bibliothek gruppiert (bei mehreren Ordnern je Ordner), jede Gruppe hat ihre eigene Sortierung.
 - Serien und Staffeln lassen sich ausblenden. Folgenlisten werden 24 Stunden zwischengespeichert.
 - Serien, zu denen Plex keine TheTVDB-ID kennt, stehen unter *Nicht prüfbar*.
+
+### Fehlende Folgen über Sonarr suchen
+
+Optional: unter *Einstellungen → Sonarr* URL und API-Key eintragen, *Verbinden*, Zwischenordner und Qualitätsprofil wählen, speichern.
+Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für alle fehlenden Folgen.
+
+- Nur Folgen, die als **fehlt** dastehen, gehen an Sonarr, nie *unsicher* oder *Datei da*. Zugeordnet wird über die
+  TheTVDB-Folgen-ID, abweichende Nummern in deinen Dateien spielen keine Rolle.
+- Kennt Sonarr die Serie nicht, legt Herald sie an, ohne sonst etwas zu überwachen. Überwacht werden nur die gesuchten Folgen:
+  Taucht eine erst später auf, lädt Sonarr sie dann. Ist sie geladen, schaltet Herald die Überwachung wieder ab, damit
+  Sonarr sie nach dem Verschieben nicht noch einmal holt.
+- Als Ordner einen **Zwischenordner** nehmen, nicht die Plex-Bibliothek. Führt Sonarr die Serie schon woanders, landen die
+  Folgen dort; Herald weist darauf hin.
+- Fehlt eine Staffel ganz, sucht Sonarr nach der ganzen Staffel (auch als Paket), sonst Folge für Folge.
+- Der Stand (gesucht, lädt, geladen, hängt) steht in der Liste. Umwandeln und Einsortieren macht Herald noch nicht.
 
 Metadata provided by [TheTVDB](https://thetvdb.com). Please consider adding missing information or subscribing.
 

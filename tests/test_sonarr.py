@@ -1,0 +1,145 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+
+from app import sonarr as mod
+from app.config import SettingsStore
+from app.db import DB
+from app.sonarr import Fetcher, SonarrError
+
+
+class FakeSonarr:
+    """Kennt Serie 100 bei TheTVDB: S1 mit E1–E3 (IDs 11–13), S2 mit E1–E2 (21, 22). Sonarr-ID = TheTVDB-ID + 1000."""
+
+    def __init__(self):
+        self.series, self.eps, self.queue, self.commands = [], {}, [], []
+        self.refresh_left = 0
+
+    def add_series(self, path):
+        self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path})
+        self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
+                    for t in (11, 12, 13, 21, 22)}
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        p, m = req.url.path.removeprefix("/api/v3"), req.method
+        body = json.loads(req.content) if req.content else None
+        if req.headers.get("x-api-key") != "k":
+            return httpx.Response(401)
+        ok = lambda d: httpx.Response(200, json=d)
+        if p == "/series/lookup":
+            return ok([{"tvdbId": 100, "title": "Test", "genres": ["Anime"], "seasons": [{"seasonNumber": 1, "monitored": True}]}])
+        if p == "/series" and m == "GET":
+            return ok(self.series)
+        if p == "/series":
+            self.posted = body
+            self.refresh_left = 2
+            self.add_series(body["rootFolderPath"] + "/Test")
+            return httpx.Response(201, json=self.series[0])
+        if p == "/command" and m == "GET":
+            self.refresh_left -= 1
+            return ok([{"name": "RefreshSeries", "status": "started" if self.refresh_left > 0 else "completed"}])
+        if p == "/command":
+            self.commands.append(body)
+            return httpx.Response(201, json={})
+        if p == "/episode/monitor":
+            for i in body["episodeIds"]:
+                self.eps[i]["monitored"] = body["monitored"]
+            return httpx.Response(202, json=[])
+        if p == "/episode":
+            ids = req.url.params.get_list("episodeIds")
+            return ok([e for i, e in self.eps.items() if not ids or str(i) in ids])
+        if p == "/queue/details":
+            return ok(self.queue)
+        return httpx.Response(404)
+
+
+def ep(i):
+    return {"id": i, "number": i % 10}
+
+
+RESULT = {"shows": [{"key": "7", "title": "Test", "tvdb_id": "100", "seasons": [
+    {"season": 1, "total": 3, "have": 1, "missing": [ep(11)], "unsure": [ep(12)]},
+    {"season": 2, "total": 2, "have": 0, "missing": [ep(21), ep(22)], "unsure": []}]}]}
+
+
+class Search(unittest.TestCase):
+    def setUp(self):
+        mod.POLL = 0
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.fake = FakeSonarr()
+        store = SettingsStore(Path(self.dir.name) / "s.json")
+        store.save({"sonarr": {"url": "http://s", "key": "k", "root": "/zwischen", "profile": 4}})
+        self.db = DB(Path(self.dir.name) / "h.db")
+        self.addCleanup(self.db.conn.close)
+        self.f = Fetcher(store, self.db, httpx.MockTransport(self.fake))
+
+    def search(self, *ids):
+        return asyncio.run(self.f.search(RESULT, "7", list(ids)))
+
+    def on(self):
+        return {e["tvdbId"] for e in self.fake.eps.values() if e["monitored"]}
+
+    def test_new_series_loads_nothing_by_itself(self):
+        self.search(11)
+        p = self.fake.posted
+        self.assertEqual((p["rootFolderPath"], p["qualityProfileId"], p["seriesType"]), ("/zwischen", 4, "anime"))
+        self.assertEqual(p["addOptions"], {"monitor": "none", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False})
+        self.assertFalse(any(s["monitored"] for s in p["seasons"]))
+        self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1011]}])
+        self.assertEqual(self.on(), {11})
+
+    def test_only_missing_goes_out(self):
+        self.search(11, 12, 13)  # 12 unsicher, 13 vorhanden
+        self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1011]}])
+        with self.assertRaises(SonarrError):
+            self.search(12)
+
+    def test_whole_season_as_pack(self):
+        self.search(21, 22)
+        self.assertEqual(self.fake.commands, [{"name": "SeasonSearch", "seriesId": 1, "seasonNumber": 2}])
+
+    def test_part_of_missing_season_stays_single(self):
+        self.search(21)
+        self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1021]}])
+
+    def test_no_second_download(self):
+        self.fake.add_series("/tv/Test")
+        self.fake.eps[1021]["hasFile"] = True
+        self.fake.queue = [{"episodeId": 1022}]
+        msg = self.search(21, 22)
+        self.assertEqual(self.fake.commands, [])
+        self.assertIn("/tv/Test", msg)
+        self.assertEqual(self.db.fetch_all(), [])
+
+    def test_season_with_file_never_as_pack(self):
+        self.fake.add_series("/zwischen/Test")
+        self.fake.eps[1021]["hasFile"] = True
+        self.search(21, 22)
+        self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1022]}])
+
+    def test_orders_and_unmonitor_when_done(self):
+        self.search(21, 22)
+        self.fake.queue = [{"episodeId": 1021, "size": 200, "sizeleft": 50}]
+        o = asyncio.run(self.f.orders())
+        self.assertEqual((o[21]["text"], o[22]["text"]), ("lädt 75 %", "gesucht"))
+        self.fake.queue = []
+        self.fake.eps[1021]["hasFile"] = True
+        self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "done")
+        self.assertEqual(self.on(), {22})
+        self.fake.eps[1021]["hasFile"] = False  # verschoben
+        self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "moved")
+        self.assertEqual(self.on(), {22})
+
+    def test_bad_key(self):
+        self.f.store.save({"sonarr": {"url": "http://s", "key": "x"}})
+        with self.assertRaisesRegex(SonarrError, "API-Key"):
+            self.search(11)
+
+
+if __name__ == "__main__":
+    unittest.main()

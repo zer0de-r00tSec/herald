@@ -78,6 +78,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => {
 
 // ------------------------------------------------------------ Formular <-> draft
 function fillForm() {
+  sonarrSelects();
   $$("[data-path]").forEach((el) => {
     const v = getPath(draft, el.dataset.path);
     if (el.type === "checkbox") el.checked = !!v;
@@ -90,7 +91,7 @@ function fillForm() {
 
 function readField(el) {
   let v = el.type === "checkbox" ? el.checked : el.value;
-  if (el.type === "number") v = parseInt(v || "0", 10);
+  if (el.type === "number" || el.dataset.path === "sonarr.profile") v = parseInt(v || "0", 10);
   setPath(draft, el.dataset.path, v);
   markDirty();
   const p = el.dataset.path;
@@ -550,6 +551,44 @@ $("#tvdb-test").addEventListener("click", (e) => busy(e.target, async () => {
   catch (err) { toast(err.message, true); }
 }));
 
+// Sonarr: Auswahl für Ordner und Profil, der gespeicherte Wert bleibt auch ohne Verbindung stehen
+let sonarrOpts = null;
+function sonarrSelects() {
+  const c = draft.sonarr;
+  const roots = sonarrOpts?.roots || [], profiles = sonarrOpts?.profiles || [];
+  const fill = (path, rows, cur, empty) => {
+    if (cur && !rows.some(([v]) => v === cur)) rows = [[cur, sonarrOpts ? `${cur} (gibt es nicht mehr)` : String(cur)], ...rows];
+    const el = $(`[data-path="${path}"]`);
+    el.innerHTML = [[empty, sonarrOpts ? "Bitte wählen" : "Erst verbinden"], ...rows].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+    el.value = cur || empty;
+  };
+  fill("sonarr.root", roots.map((r) => [r, r]), c.root, "");
+  fill("sonarr.profile", profiles.map((p) => [p.id, p.name]), c.profile, 0);
+}
+async function sonarrConnect() {
+  sonarrOpts = await api("/api/sonarr/connect", { method: "POST", body: draft.sonarr });
+  sonarrSelects();
+  $("#sonarr-info").textContent = `Verbunden, Version ${sonarrOpts.version}` + (sonarrOpts.roots.length ? "" : " · In Sonarr ist noch kein Root Folder angelegt");
+}
+$("#sonarr-test").addEventListener("click", (e) => busy(e.target, async () => {
+  try { await sonarrConnect(); } catch (err) { $("#sonarr-info").textContent = ""; toast(err.message, true); }
+}));
+
+let orders = {};       // TheTVDB-Folgen-ID -> Stand in Sonarr
+let orderTimer = null;
+let orderBusy = false;
+async function loadOrders() {
+  clearTimeout(orderTimer);
+  let r;
+  try { r = await api("/api/sonarr/orders"); } catch { return; }
+  const changed = JSON.stringify(orders) !== JSON.stringify(r.orders);
+  if (!r.error) orders = r.orders;
+  if (r.error) toast(r.error, true);
+  else if (changed && !orderBusy) renderGaps();
+  const active = $("#tab-gaps").classList.contains("active");
+  if (active && !r.error && Object.values(orders).some((o) => !["done", "moved"].includes(o.state))) orderTimer = setTimeout(loadOrders, 15000);
+}
+
 function renderGapLibs() {
   const box = $("#gap-libs");
   const shows = libraries.filter((l) => l.type === "show");
@@ -569,6 +608,7 @@ async function loadGaps() {
   try { gapData = await api("/api/gaps"); } catch (err) { return toast(err.message, true); }
   gapState(gapData.progress);
   renderGaps();
+  loadOrders();
   if (gapData.progress.running) watchGaps();
 }
 
@@ -609,15 +649,20 @@ const seasonName = (n) => (n === 0 ? "Specials" : `Staffel ${n}`);
 const nEp = (n) => (n === 1 ? "1 Folge" : `${n} Folgen`);
 const missText = (n) => (n === 1 ? "es fehlt 1 Folge" : `es fehlen ${n} Folgen`);
 
+const fetchBtn = (r, eps, label) => `<button class="ghost gap-hide" data-fetch="${eps.map((e) => e.id).join(",")}" data-show="${esc(r.key)}" ${orderBusy || gapBusy ? "disabled" : ""} title="Sonarr sucht und lädt ${eps.length === 1 ? "diese Folge" : `diese ${eps.length} Folgen`}">${label}</button>`;
+
 function gapEpisode(r, s, e, state, ign) {
   const info = [e.absolute ? `absolut ${e.absolute}` : "", e.aired ? new Date(e.aired + "T12:00").toLocaleDateString("de-DE") : "",
     e.german ? "" : "kein deutscher Titel"].filter(Boolean).join(" · ");
-  const [cls, text] = { missing: ["fehler", "fehlt"], unsure: ["teilweise", e.disk ? "Datei da" : "unsicher"], ok: ["ok", "passt"] }[state];
+  const o = state === "missing" ? orders[e.id] : null;
+  const find = state === "missing" && settings.sonarr.key && !["loading", "done"].includes(o?.state)
+    ? fetchBtn(r, [e], o ? "Nochmal suchen" : "Suchen") : "";
+  const [cls, text] = o ? [{ done: "ok", problem: "fehler" }[o.state] || "teilweise", o.text] : { missing: ["fehler", "fehlt"], unsure: ["teilweise", e.disk ? "Datei da" : "unsicher"], ok: ["ok", "passt"] }[state];
   const key = `ok:${r.key}:${e.id}`;
   const btn = state === "missing" || !e.id ? "" : `<button class="ghost gap-hide" data-ign="${esc(key)}" title="Die Datei ist richtig: Folge als vorhanden zählen">${ign.has(key) ? "Doch nicht" : "Passt so"}</button>`;
   return `<tr><td class="when">S${epNum(s.season)}E${epNum(e.number)}</td>
-    <td>${esc(e.title || "(ohne Titel)")}${(e.why || []).map((w) => `<div class="why">${esc(w)}</div>`).join("")}</td>
-    <td class="muted">${esc(info)}</td><td><span class="badge ${cls}">${text}</span>${btn}</td></tr>`;
+    <td>${esc(e.title || "(ohne Titel)")}${[...(e.why || []), ...(o?.why ? [o.why] : [])].map((w) => `<div class="why">${esc(w)}</div>`).join("")}</td>
+    <td class="muted">${esc(info)}</td><td><span class="badge ${cls}">${text}</span>${btn}${find}</td></tr>`;
 }
 
 const GAP_SORT = {
@@ -631,7 +676,7 @@ const GAP_SORT = {
 function renderGaps() {
   const box = $("#gap-list");
   if (!gapData?.ts) {
-    box.innerHTML = `<div class="card muted">Noch nicht gesucht. Herald liest nur, an Plex und deinen Dateien ändert sich nichts.</div>`;
+    box.innerHTML = `<div class="card muted">Noch nicht gesucht. Die Suche liest nur, an Plex und deinen Dateien ändert sich nichts.</div>`;
     return;
   }
   const q = $("#gap-search").value.trim().toLowerCase();
@@ -664,9 +709,10 @@ function renderGaps() {
       const all = s.missing.length && !s.have && !s.unsure.length;
       const txt = [s.missing.length ? (all ? `fehlt ganz (${nEp(s.missing.length)})` : missText(s.missing.length)) : "",
         s.unsure.length ? `${s.unsure.length} unsicher` : ""].filter(Boolean).join(", ") || "nichts offen";
+      const open = s.missing.filter((e) => e.id && !orders[e.id]);
       const eps = [...s.missing.map((e) => [e, "missing"]), ...s.unsure.map((e) => [e, "unsure"]), ...s.fine.map((e) => [e, "ok"])]
         .sort((a, b) => a[0].number - b[0].number);
-      return det(key, "gap-season", `<b>${seasonName(s.season)}:</b> ${txt} <span class="muted">${s.have}/${s.total} vorhanden</span>${hideBtn(key)}`,
+      return det(key, "gap-season", `<b>${seasonName(s.season)}:</b> ${txt} <span class="muted">${s.have}/${s.total} vorhanden</span>${open.length > 1 && settings.sonarr.key ? fetchBtn(r, open, `${open.length} Folgen suchen`) : ""}${hideBtn(key)}`,
         `<table>${eps.map(([e, st]) => gapEpisode(r, s, e, st, ign)).join("")}</table>`);
     }).join("")
       + (r.conflicts.length ? det(r.key + ":c", "gap-season", `<b>Widersprüche:</b> ${r.conflicts.length}`,
@@ -722,6 +768,20 @@ $("#gap-list").addEventListener("click", async (e) => {
     } catch (err) { toast(err.message, true); }
     return;
   }
+  const f = e.target.closest("[data-fetch]");
+  if (f) {
+    e.preventDefault();
+    orderBusy = true;
+    renderGaps();
+    toast("Sonarr wird beauftragt …");
+    try {
+      toast((await api("/api/sonarr/search", { method: "POST", body: { show: f.dataset.show, episodes: f.dataset.fetch.split(",").map(Number) } })).message);
+    } catch (err) { toast(err.message, true); }
+    orderBusy = false;
+    await loadOrders();
+    renderGaps();
+    return;
+  }
   const b = e.target.closest("[data-ign]");
   if (!b) return;
   e.preventDefault();   // nicht auf- oder zuklappen
@@ -747,6 +807,7 @@ for (const id of ["gap-german", "gap-hidden"]) {
   refreshStatus();
   setInterval(refreshStatus, 5000);
   const tab = location.hash.slice(1);
+  if (settings.sonarr.url && settings.sonarr.key) sonarrConnect().catch(() => {});
   if (settings.plex.url && settings.plex.token) {
     await connect(true);
     if (tab) $(`nav button[data-tab="${tab}"]`)?.click();

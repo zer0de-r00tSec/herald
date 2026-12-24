@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS cache (
 CREATE TABLE IF NOT EXISTS gap_ignore (
     key TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS fetch (
+    episode   INTEGER PRIMARY KEY,  -- TheTVDB-Folgen-ID
+    show      TEXT NOT NULL,        -- Plex-ratingKey
+    sonarr_id INTEGER NOT NULL,
+    ts        INTEGER NOT NULL,
+    done      INTEGER NOT NULL DEFAULT 0  -- 1 = Datei war in Sonarr, Überwachung wieder aus
+);
 """
 
 
@@ -143,4 +150,21 @@ class DB:
         with self._lock:
             self.conn.execute("INSERT OR IGNORE INTO gap_ignore(key) VALUES(?)" if on
                               else "DELETE FROM gap_ignore WHERE key=?", (key,))
+            self.conn.commit()
+
+    # --- bei Sonarr beauftragte Folgen
+    def fetch_add(self, rows: list[tuple[int, str, int]]) -> None:
+        now = int(time.time())
+        with self._lock:
+            self.conn.executemany("INSERT OR REPLACE INTO fetch(episode, show, sonarr_id, ts) VALUES(?, ?, ?, ?)",
+                                  [(*r, now) for r in rows])
+            self.conn.commit()
+
+    def fetch_all(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.conn.execute("SELECT episode, show, sonarr_id, ts, done FROM fetch")]
+
+    def fetch_done(self, episodes: list[int]) -> None:
+        with self._lock:
+            self.conn.executemany("UPDATE fetch SET done=1 WHERE episode=?", [(e,) for e in episodes])
             self.conn.commit()

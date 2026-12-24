@@ -128,6 +128,22 @@
   </div>
 
   <div class="card">
+    <h2>Sonarr</h2>
+    <p class="muted small">Optional, für den Tab „Lücken“: fehlende Folgen auf Knopfdruck suchen und laden lassen. Nimm als Ordner einen
+      Zwischenordner, nicht deine Plex-Bibliothek. Dann liegt nichts ungeprüft oder nicht umgewandelt zwischen deinen Serien.</p>
+    <div class="fields">
+      <label>URL<input data-path="sonarr.url" placeholder="http://192.168.1.10:8989"></label>
+      <label>API-Key
+        <span class="inline"><input data-path="sonarr.key" type="password" autocomplete="off">
+        <button class="ghost" data-reveal>👁</button></span>
+      </label>
+      <label>Zwischenordner (Root Folder in Sonarr)<select data-path="sonarr.root"></select></label>
+      <label>Qualitätsprofil<select data-path="sonarr.profile"></select></label>
+    </div>
+    <div class="row"><button id="sonarr-test">Verbinden</button><span class="muted" id="sonarr-info"></span></div>
+  </div>
+
+  <div class="card">
     <h2>Ablauf</h2>
     <div class="fields three">
       <label>Prüfintervall (Sek.)<input data-path="interval" type="number" min="30" step="30"></label>
