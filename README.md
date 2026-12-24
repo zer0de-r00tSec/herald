@@ -8,6 +8,7 @@ Die Ankündigungsfunktion von Tautulli, ohne den Rest: keine Statistiken, keine 
 - mehrere neue Folgen einer Staffel kommen in eine Nachricht (`S02E03–E06`)
 - Vorlagen pro Typ, wahlweise **HTML**, über 80 Platzhalter, Live-Vorschau ohne Senden
 - Poster als Bild, Links zu IMDb, TMDB, TVDB, Trakt, Letterboxd, MusicBrainz und Plex Web
+- **Lücken**: zeigt je Serie und Staffel, welche Folgen laut TheTVDB fehlen
 - schlanke WebGUI, Einstellungen in einer JSON-Datei
 - Docker (Unraid-Template liegt bei) oder standalone mit Python 3.11+
 
@@ -119,6 +120,22 @@ Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steh
 - **Jetzt prüfen** – sofort nach Neuem suchen, optional vorher einen Plex-Scan auslösen,
 - **Neuesten Eintrag testweise senden** – schickt je Bibliothek den neuesten Eintrag, ohne ihn als angekündigt
   zu markieren.
+
+## Lücken
+
+Der Tab *Lücken* vergleicht Serien aus Plex mit der Folgenliste von [TheTVDB](https://thetvdb.com) (Ausstrahlungsreihenfolge).
+Herald liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Gesucht wird auf Knopfdruck.
+
+- Entscheidend ist der **Folgenname im Dateinamen** (`Serie - S13E05 - Titel.mkv`), verglichen mit dem deutschen,
+  dem originalen und dem englischen Titel. Nummer und Plex-Zuordnung helfen, wenn der Name fehlt oder mehrfach vorkommt.
+- Weichen die Nummern laufend von TheTVDB ab, zählt nur noch der Name.
+- **unsicher** statt *fehlt* heißt eine Folge, wenn sich Name, Nummer und Plex widersprechen oder der Titel nur ähnlich ist.
+  Der Grund steht dabei.
+- Nicht ausgestrahlte Folgen und solche ohne Datum gelten nicht als fehlend. Specials sind abschaltbar (Standard: aus).
+- Serien und Staffeln lassen sich ausblenden. Folgenlisten werden 24 Stunden zwischengespeichert.
+- Serien, zu denen Plex keine TheTVDB-ID kennt, stehen unter *Nicht prüfbar*.
+
+Metadata provided by [TheTVDB](https://thetvdb.com). Please consider adding missing information or subscribing.
 
 ## Hinweise
 

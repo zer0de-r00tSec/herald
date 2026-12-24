@@ -1,0 +1,125 @@
+"""python -m unittest discover tests"""
+import unittest
+
+from app.gaps import summarize
+from app.match import Episode, Local, match, parse_filename
+
+TITLES = ["Aufbruch", "Sturm", "Heimkehr", "Verrat", "Das Duell", "Nebel", "Der Schatz", "Feuer", "Eis", "Abschied"]
+
+
+def eps(seasons=2, titles=TITLES):
+    out = []
+    for s in range(1, seasons + 1):
+        for n, t in enumerate(titles, 1):
+            a = (s - 1) * len(titles) + n
+            out.append(Episode(a, s, n, a, "2009-01-01", [f"{t} {'xy'[s - 1] * 3}"], True))
+    return out
+
+
+def loc(e, title=None, season=None, number=None, guid=None):
+    t = e.title if title is None else title
+    s, n = season or e.season, number or e.number
+    return Local(f"/tv/Show/Season {s:02d}/Show - S{s:02d}E{n:02d}" + (f" - {t}" if t else "") + ".mkv",
+                 "", s, n, e.id if guid is None else guid)
+
+
+class Parse(unittest.TestCase):
+    def check(self, name, season, episodes, absolute, title):
+        p = parse_filename(name)
+        self.assertEqual((p.season, p.episodes, p.absolute, p.title), (season, episodes, absolute, title))
+
+    def test_names(self):
+        self.check("/TV Shows/One Piece/Season 13/One Piece - S13E05 - Rettet das Takoyaki.mkv",
+                   13, [5], None, "Rettet das Takoyaki")
+        self.check("X:\\TV\\A - S01E01-E03 - Eins & Zwei & Drei.mkv", 1, [1, 2, 3], None, "Eins & Zwei & Drei")
+        self.check("A - S01E01E02 - Eins.mkv", 1, [1, 2], None, "Eins")
+        self.check("A - S01E05-06 - Eins [1080p].mkv", 1, [5, 6], None, "Eins")
+        self.check("A - S01E05 - 100 Tage.mkv", 1, [5], None, "100 Tage")
+        self.check("A - 1x05 - Eins.mkv", 1, [5], None, "Eins")
+        self.check("One Piece - 934 - Ein Titel - mit Strich.mkv", None, [], 934, "Ein Titel - mit Strich")
+        self.check("One Piece - S25E934 - Titel.mkv", 25, [934], None, "Titel")
+        self.check("Film ohne Nummer.mkv", None, [], None, "")
+
+
+class Match(unittest.TestCase):
+    def test_gap(self):
+        e = eps()
+        r = match(e, [loc(x) for x in e if x.id != 13])
+        self.assertEqual(r["have"], {x.id for x in e} - {13})
+        self.assertFalse(r["unsure"] or r["conflicts"] or r["unknown"])
+
+    def test_punctuation(self):
+        e = [Episode(1, 13, 5, 426, "2009-01-25", ["Rettet das Takoyaki!"], True)]
+        r = match(e, [Local("One Piece - S13E05 - Rettet das Takoyaki.mkv")])
+        self.assertEqual(r["have"], {1})
+
+    def test_shifted_numbers_use_name(self):
+        # alle Nummern um eins verschoben, Folge 13 fehlt wirklich – das darf nicht untergehen
+        e = eps()
+        r = match(e, [loc(x, number=x.number + 1, guid=x.id + 1) for x in e if x.id != 13])
+        self.assertTrue(r["shifted"])
+        self.assertEqual(r["have"], {x.id for x in e} - {13})
+        self.assertNotIn(13, r["unsure"])
+
+    def test_single_contradiction_is_unsure(self):
+        e = eps()
+        files = [loc(x) for x in e if x.id not in (4, 13)]
+        files.append(loc(e[3], title=e[12].title))  # Nummer S01E04, Name von S02E03
+        r = match(e, files)
+        self.assertIn(13, r["have"])
+        self.assertIn(4, r["unsure"])
+        self.assertTrue(r["conflicts"])
+
+    def test_same_title(self):
+        e = eps()
+        e[2].names = e[15].names = ["Rückblick"]
+        rest = [loc(x) for x in e if x.id not in (3, 16)]
+        # Nummer entscheidet unter den beiden
+        r = match(e, rest + [loc(e[2])])
+        self.assertIn(3, r["have"])
+        self.assertNotIn(16, r["have"] | set(r["unsure"]))
+        # Nummer hilft nicht: beide offen
+        r = match(e, rest + [Local("Show - S09E99 - Rückblick.mkv")])
+        self.assertEqual(set(r["unsure"]), {3, 16})
+        # zwei Dateien, zwei Folgen: beide da
+        r = match(e, rest + [Local("Show - S09E98 - Rückblick.mkv"), Local("Show - S09E99 - Rückblick.mkv")])
+        self.assertTrue({3, 16} <= r["have"])
+
+    def test_numbered_parts_never_similar(self):
+        e = eps()
+        e[0].names, e[1].names = ["Der lange Weg nach Hause Teil 1"], ["Der lange Weg nach Hause Teil 2"]
+        r = match(e, [loc(x) for x in e if x.id != 2])
+        self.assertNotIn(2, r["have"] | set(r["unsure"]))
+
+    def test_other_title_is_unsure(self):
+        e = eps()
+        r = match(e, [loc(x) for x in e if x.id != 5] + [loc(e[4], title="Ganz anderer Name")])
+        self.assertEqual(set(r["unsure"]), {5})
+
+    def test_no_title_uses_number(self):
+        e = eps()
+        r = match(e, [loc(x, title="") for x in e if x.id != 5])
+        self.assertEqual(r["have"], {x.id for x in e} - {5})
+
+    def test_absolute_and_double(self):
+        e = eps()
+        r = match(e, [Local("Show - 12 - .mkv"), Local("Show - S02E13 - .mkv"),
+                      Local("Show - S01E01-E02 - Aufbruch xxx & Sturm xxx.mkv")])
+        self.assertEqual(r["have"], {1, 2, 12, 13})
+
+    def test_unknown(self):
+        self.assertEqual(match(eps(), [Local("Show - S09E99 - Nirgends.mkv")])["unknown"],
+                         ["Show - S09E99 - Nirgends.mkv"])
+
+
+class Summary(unittest.TestCase):
+    def test_future_and_specials(self):
+        e = [Episode(1, 1, 1, 1, "2020-01-01", ["A"]), Episode(2, 1, 2, 2, "2099-01-01", ["B"]),
+             Episode(3, 1, 3, 3, "", ["C"]), Episode(4, 0, 1, None, "2020-01-01", ["D"])]
+        res = match(e, [])
+        self.assertEqual([len(s["missing"]) for s in summarize(e, res, False, "2026-01-01")["seasons"]], [1])
+        self.assertEqual([s["season"] for s in summarize(e, res, True, "2026-01-01")["seasons"]], [0, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

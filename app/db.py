@@ -27,6 +27,14 @@ CREATE TABLE IF NOT EXISTS history (
     status  TEXT NOT NULL,
     detail  TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS cache (
+    key  TEXT PRIMARY KEY,
+    ts   INTEGER NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gap_ignore (
+    key TEXT PRIMARY KEY
+);
 """
 
 
@@ -111,3 +119,28 @@ class DB:
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- Lücken: Zwischenspeicher (TheTVDB-Listen, letztes Ergebnis) und Ausgeblendetes
+    def cache_get(self, key: str, max_age: int | None = None) -> str | None:
+        with self._lock:
+            row = self.conn.execute("SELECT ts, data FROM cache WHERE key=?", (key,)).fetchone()
+        if not row or (max_age is not None and time.time() - row["ts"] > max_age):
+            return None
+        return row["data"]
+
+    def cache_set(self, key: str, data: str) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR REPLACE INTO cache(key, ts, data) VALUES(?, ?, ?)",
+                              (key, int(time.time()), data))
+            self.conn.commit()
+
+    def gap_ignored(self) -> list[str]:
+        """Schlüssel „<Serie>“ oder „<Serie>:<Staffel>“ (Serie = Plex-ratingKey)."""
+        with self._lock:
+            return [r["key"] for r in self.conn.execute("SELECT key FROM gap_ignore ORDER BY key")]
+
+    def gap_ignore(self, key: str, on: bool) -> None:
+        with self._lock:
+            self.conn.execute("INSERT OR IGNORE INTO gap_ignore(key) VALUES(?)" if on
+                              else "DELETE FROM gap_ignore WHERE key=?", (key,))
+            self.conn.commit()

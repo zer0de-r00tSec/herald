@@ -18,9 +18,11 @@ from .announcer import Announcer
 from .config import APP_NAME, DB_FILE, DEFAULT_TEMPLATES, VERSION, SettingsStore
 from .db import DB
 from . import logbuf
+from .gaps import Gaps
 from .notifiers import NOTIFIERS, Message, NotifyError, build_targets, send_all
 from .placeholders import IMPORTANT, KIND_LABELS, catalog_json
 from .plex import Plex, PlexError
+from .tvdb import Tvdb, TvdbError
 
 log = logging.getLogger("herald")
 logbuf.install()  # auch wenn uvicorn app.web:app direkt startet
@@ -29,6 +31,7 @@ STATIC = Path(__file__).parent / "static"
 store = SettingsStore()
 db = DB(DB_FILE)
 announcer = Announcer(store, db)
+gaps = Gaps(store, db)
 
 WEB_USER = os.environ.get("WEBUI_USER", "admin")
 WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
@@ -199,6 +202,44 @@ async def test_send(data: dict = Body(default={})):
         return {"results": await announcer.test_send(libs)}
     except PlexError as e:
         _fail(str(e))
+
+
+@app.post("/api/tvdb/test")
+async def tvdb_test(data: dict = Body(...)):
+    try:
+        async with Tvdb(str(data.get("key") or ""), str(data.get("pin") or "")) as tvdb:
+            await tvdb.login()
+    except TvdbError as e:
+        _fail(str(e))
+    return {"ok": True}
+
+
+@app.get("/api/gaps")
+async def get_gaps():
+    return gaps.result()
+
+
+@app.get("/api/gaps/progress")
+async def gaps_progress():
+    return gaps.progress
+
+
+@app.post("/api/gaps/run")
+async def gaps_run(data: dict = Body(default={})):
+    if not store.get()["tvdb"]["key"]:
+        _fail("Erst unter Einstellungen den TheTVDB-API-Key eintragen")
+    libs = data.get("libraries")
+    started = gaps.start([str(k) for k in libs] if isinstance(libs, list) else None, bool(data.get("fresh")))
+    return {"ok": True, "message": "Suche gestartet." if started else "Suche läuft bereits."}
+
+
+@app.post("/api/gaps/ignore")
+async def gaps_ignore(data: dict = Body(...)):
+    key = str(data.get("key") or "")
+    if not key:
+        _fail("Schlüssel fehlt")
+    db.gap_ignore(key, bool(data.get("on")))
+    return {"ignored": db.gap_ignored()}
 
 
 def _draft(data: dict) -> dict:

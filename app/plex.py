@@ -82,8 +82,13 @@ class Plex:
         return items[0] if items else {}
 
     async def all_leaves(self, rating_key: str) -> list[dict]:
-        """Alle Folgen einer Serie bzw. Staffel (nur addedAt wird gebraucht)."""
-        mc = await self._get(f"/library/metadata/{rating_key}/allLeaves")
+        """Alle Folgen einer Serie bzw. Staffel."""
+        mc = await self._get(f"/library/metadata/{rating_key}/allLeaves", includeGuids=1)
+        return mc.get("Metadata", [])
+
+    async def shows(self, section_key: str) -> list[dict]:
+        """Alle Serien einer Bibliothek mit ihren externen IDs."""
+        mc = await self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1)
         return mc.get("Metadata", [])
 
     async def refresh(self, section_key: str) -> None:

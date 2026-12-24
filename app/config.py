@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Herald"
-VERSION = "0.2.3"
+VERSION = "0.3.0"
 
 
 def _config_dir() -> Path:
@@ -82,6 +82,7 @@ DEFAULT_TEMPLATES = {
 
 DEFAULTS: dict = {
     "plex": {"url": "", "token": ""},
+    "tvdb": {"key": "", "pin": "", "specials": False},  # nur für „Lücken“
     "libraries": [],          # Section-Keys, die angekündigt werden
     "interval": 300,          # Sekunden zwischen Prüfungen
     "delay": 120,             # Mindestalter eines Eintrags, damit Plex Metadaten fertig hat

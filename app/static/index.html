@@ -14,6 +14,7 @@
     <button data-tab="overview" class="active">Übersicht</button>
     <button data-tab="settings">Einstellungen</button>
     <button data-tab="templates">Vorlagen</button>
+    <button data-tab="gaps">Lücken</button>
     <button data-tab="log">Log</button>
   </nav>
   <div class="pill" id="statepill"><i></i><span>…</span></div>
@@ -111,6 +112,22 @@
   </div>
 
   <div class="card">
+    <h2>TheTVDB</h2>
+    <p class="muted small">Nur für den Tab „Lücken“: Herald vergleicht deine Folgen mit der Liste von TheTVDB.</p>
+    <div class="fields">
+      <label>API-Key (v4)
+        <span class="inline"><input data-path="tvdb.key" type="password" autocomplete="off">
+        <button class="ghost" data-reveal>👁</button></span>
+      </label>
+      <label><span>PIN <small class="muted">· nur bei Keys mit Abo-PIN</small></span><input data-path="tvdb.pin" type="password" autocomplete="off"></label>
+    </div>
+    <div class="row">
+      <button id="tvdb-test">Key testen</button>
+      <label class="inline-check"><input type="checkbox" data-path="tvdb.specials"> Specials (Staffel 0) mitprüfen</label>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Ablauf</h2>
     <div class="fields three">
       <label>Prüfintervall (Sek.)<input data-path="interval" type="number" min="30" step="30"></label>
@@ -147,6 +164,26 @@
   </details>
 
   <div id="tpls"></div>
+</section>
+
+<!-- ============================ Lücken -->
+<section id="tab-gaps" class="tab">
+  <div class="card">
+    <h2>Fehlende Folgen</h2>
+    <div class="libs" id="gap-libs"></div>
+    <div class="row mt">
+      <button class="primary" id="gap-run">Lücken suchen</button>
+      <label class="inline-check" title="Sonst werden Folgenlisten bis zu 24 Stunden wiederverwendet."><input type="checkbox" id="gap-fresh"> TheTVDB neu laden</label>
+      <span class="sep"></span>
+      <span class="muted" id="gap-state"></span>
+    </div>
+    <div class="row mt">
+      <input class="log-filter" id="gap-search" placeholder="Serie suchen …">
+      <label class="inline-check"><input type="checkbox" id="gap-german"> Nur Folgen mit deutschem Titel</label>
+      <label class="inline-check"><input type="checkbox" id="gap-hidden"> Ausgeblendete zeigen</label>
+    </div>
+  </div>
+  <div id="gap-list"></div>
 </section>
 
 <!-- ============================ Log -->
