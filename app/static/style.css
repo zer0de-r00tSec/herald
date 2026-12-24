@@ -179,3 +179,10 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
 .gap-season .badge{white-space:nowrap}
 .gap-season td:has(.badge){width:84px}.gap-season td.when{width:84px}
 .gap-season td.muted{width:32%;overflow-wrap:normal}
+@media (max-width:720px){  /* Folge untereinander statt in Spalten */
+  .gap-season tr{display:grid;grid-template-columns:76px 1fr auto;border-bottom:1px solid var(--line);padding:6px 0}
+  .gap-season td,.gap-season td.when,.gap-season td.muted,.gap-season td:has(.badge){border:0;padding:2px 4px;width:auto}
+  .gap-season td:nth-child(3){grid-row:2;grid-column:2}
+  .gap-season td:nth-child(4){grid-row:1;grid-column:3}
+  .gap-season td:only-child,.gap-season td:first-child:nth-last-child(2),.gap-season td:first-child:nth-last-child(2)+td{grid-column:1/-1}
+}
