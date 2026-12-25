@@ -124,7 +124,7 @@ Die vollständige Liste der Platzhalter mit Beschreibung und Beispielwerten steh
 ## Lücken
 
 Der Tab *Lücken* vergleicht Serien aus Plex mit der Folgenliste von [TheTVDB](https://thetvdb.com) (Ausstrahlungsreihenfolge).
-Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Die volle Suche startet auf Knopfdruck.
+Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVDB*. Die volle Suche startet auf Knopfdruck oder einmal am Tag (siehe unten).
 
 - Entscheidend ist der **Folgenname im Dateinamen** (`Serie - S13E05 - Titel.mkv`), verglichen mit dem deutschen,
   dem originalen und dem englischen Titel. Nummer und Plex-Zuordnung helfen, wenn der Name fehlt oder mehrfach vorkommt.
@@ -147,18 +147,21 @@ Die Suche liest nur. Nötig ist ein API-Key (v4) unter *Einstellungen → TheTVD
 
 ### Fehlende Folgen über Sonarr suchen
 
-Optional: unter *Einstellungen → Sonarr* URL und API-Key eintragen, *Verbinden*, Zwischenordner und Qualitätsprofil wählen, speichern.
+Optional: unter *Einstellungen → Sonarr* URL und API-Key eintragen, *Verbinden*, speichern.
 Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für alle fehlenden Folgen.
 
-- Nur Folgen, die als **fehlt** dastehen, gehen an Sonarr, nie *unsicher* oder *Datei da*. Zugeordnet wird über die
+- Mit **Lücken automatisch an Sonarr melden** geht das von selbst: Herald prüft einmal am Tag alles und meldet, was sicher
+  fehlt. Neuestes zuerst, höchstens 50 Folgen am Tag (einstellbar). Standard ist aus.
+- Nur Folgen, die als **fehlt** dastehen, gehen an Sonarr, nie *unsicher*, *Datei da* oder Ausgeblendetes. Zugeordnet wird über die
   TheTVDB-Folgen-ID, abweichende Nummern in deinen Dateien spielen keine Rolle.
 - Kennt Sonarr die Serie nicht, legt Herald sie an, ohne sonst etwas zu überwachen. Überwacht werden nur die gesuchten Folgen:
-  Taucht eine erst später auf, lädt Sonarr sie dann. Ist sie geladen, schaltet Herald die Überwachung wieder ab, damit
-  Sonarr sie nach dem Verschieben nicht noch einmal holt.
-- Als Ordner einen **Zwischenordner** nehmen, nicht die Plex-Bibliothek. Führt Sonarr die Serie schon woanders, landen die
-  Folgen dort; Herald weist darauf hin.
+  Taucht eine erst später auf, lädt Sonarr sie dann. Ist sie geladen oder auf anderem Weg in Plex angekommen, schaltet Herald
+  die Überwachung wieder ab.
+- Als Ordner einen **Zwischenordner** nehmen, nicht die Plex-Bibliothek. Mit *Automatisch* nimmt Herald den Root Folder, der wie
+  die Plex-Bibliothek heißt, sonst `Serien`, sonst den einzigen.
+- Führt Sonarr die Serie schon woanders, meldet die Automatik sie nicht und zeigt den Grund. Der Knopf *Suchen* warnt nur.
 - Fehlt eine Staffel ganz, sucht Sonarr nach der ganzen Staffel (auch als Paket), sonst Folge für Folge.
-- Der Stand (gesucht, lädt, geladen, hängt) steht in der Liste. Umwandeln und Einsortieren macht Herald noch nicht.
+- Der Stand (gesucht, lädt, geladen, hängt) steht in der Liste. Umwandeln und Einsortieren macht Herald nicht.
 
 Metadata provided by [TheTVDB](https://thetvdb.com). Please consider adding missing information or subscribing.
 
