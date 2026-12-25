@@ -280,7 +280,8 @@ class Gaps:
                 raise
         shows.sort(key=lambda x: x["title"].casefold())
         self.db.cache_set("gaps:result", json.dumps(
-            {"ts": int(time.time()), "libraries": [x["title"] for x in secs], "shows": shows}, ensure_ascii=False))
+            {"ts": int(time.time()), "libraries": [x["title"] for x in secs], "keys": [x["key"] for x in secs],
+             "shows": shows}, ensure_ascii=False))
         log.info("Lücken: fertig nach %d s – %d Folge(n) fehlen, %d unsicher, %d Serie(n) nicht prüfbar",
                  int(time.time() - started),
                  sum(len(x["missing"]) for r in shows for x in r["seasons"]),

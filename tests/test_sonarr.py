@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import tempfile
 import unittest
@@ -18,9 +19,10 @@ class FakeSonarr:
     def __init__(self):
         self.series, self.eps, self.queue, self.commands = [], {}, [], []
         self.refresh_left = 0
+        self.roots = ["/zwischen"]
 
     def add_series(self, path):
-        self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path})
+        self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path, "monitored": False})
         self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
                     for t in (11, 12, 13, 21, 22)}
 
@@ -30,6 +32,15 @@ class FakeSonarr:
         if req.headers.get("x-api-key") != "k":
             return httpx.Response(401)
         ok = lambda d: httpx.Response(200, json=d)
+        if p == "/system/status":
+            return ok({"appName": "Sonarr", "version": "4"})
+        if p == "/rootfolder":
+            return ok([{"path": r} for r in self.roots])
+        if p == "/qualityprofile":
+            return ok([{"id": 4, "name": "HD"}])
+        if p == "/series/editor":
+            self.series[0]["monitored"] = body["monitored"]
+            return httpx.Response(202, json=[])
         if p == "/series/lookup":
             return ok([{"tvdbId": 100, "title": "Test", "genres": ["Anime"], "seasons": [{"seasonNumber": 1, "monitored": True}]}])
         if p == "/series" and m == "GET":
@@ -92,6 +103,7 @@ class Search(unittest.TestCase):
         self.assertFalse(any(s["monitored"] for s in p["seasons"]))
         self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1011]}])
         self.assertEqual(self.on(), {11})
+        self.assertTrue(self.fake.series[0]["monitored"])  # sonst lädt Sonarr spätere Funde nie
 
     def test_only_missing_goes_out(self):
         self.search(11, 12, 13)  # 12 unsicher, 13 vorhanden
@@ -133,6 +145,31 @@ class Search(unittest.TestCase):
         self.assertEqual(self.on(), {22})
         self.fake.eps[1021]["hasFile"] = False  # verschoben
         self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "moved")
+        self.assertEqual(self.on(), {22})
+
+    def test_series_switched_off_by_hand_stays_off(self):
+        self.fake.add_series("/zwischen/Test")
+        self.fake.eps[1013]["monitored"] = True
+        self.search(11)
+        self.assertFalse(self.fake.series[0]["monitored"])
+
+    def test_folder_named_like_library(self):
+        roots = ["/eingang/Dokus/", "/eingang/Serien/"]
+        self.assertEqual(mod.choose_root(roots, "", "Dokus"), roots[0])
+        self.assertEqual(mod.choose_root(roots, "", "TV-Serien"), roots[1])
+        self.assertEqual(mod.choose_root(["/x"], "", "Egal"), "/x")
+        self.assertEqual(mod.choose_root(roots, "/fest", "Dokus"), "/fest")
+        with self.assertRaises(mod.SonarrDown):
+            mod.choose_root(["/a", "/b"], "", "Egal")
+
+    def test_settle_forgets_what_plex_has(self):
+        self.search(21, 22)
+        got = copy.deepcopy(RESULT)
+        got["shows"][0]["seasons"][1]["missing"] = [ep(22)]  # 21 kam auf anderem Weg
+        asyncio.run(self.f.settle(got))
+        self.assertEqual((self.on(), [r["episode"] for r in self.db.fetch_all()]), ({22}, [22]))
+        got["shows"][0].update(error="kaputt", seasons=[])   # nicht prüfbar heißt nicht vorhanden
+        asyncio.run(self.f.settle(got))
         self.assertEqual(self.on(), {22})
 
     def test_bad_key(self):

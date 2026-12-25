@@ -168,3 +168,8 @@ class DB:
         with self._lock:
             self.conn.executemany("UPDATE fetch SET done=1 WHERE episode=?", [(e,) for e in episodes])
             self.conn.commit()
+
+    def fetch_drop(self, episodes: list[int]) -> None:
+        with self._lock:
+            self.conn.executemany("DELETE FROM fetch WHERE episode=?", [(e,) for e in episodes])
+            self.conn.commit()

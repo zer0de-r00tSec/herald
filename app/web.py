@@ -22,6 +22,7 @@ from .gaps import Gaps
 from .notifiers import NOTIFIERS, Message, NotifyError, build_targets, send_all
 from .placeholders import IMPORTANT, KIND_LABELS, catalog_json
 from .plex import Plex, PlexError
+from .reporter import Reporter
 from .sonarr import Fetcher, Sonarr, SonarrError
 from .tvdb import Tvdb, TvdbError
 
@@ -34,6 +35,7 @@ db = DB(DB_FILE)
 announcer = Announcer(store, db)
 gaps = Gaps(store, db)
 fetcher = Fetcher(store, db)
+reporter = Reporter(store, db, gaps, fetcher)
 
 WEB_USER = os.environ.get("WEBUI_USER", "admin")
 WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
@@ -42,7 +44,8 @@ WEB_PASS = os.environ.get("WEBUI_PASSWORD", "")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     task = asyncio.create_task(announcer.run_forever())
-    watchers = [asyncio.create_task(fetcher.watch()), asyncio.create_task(gaps.watch())]
+    watchers = [asyncio.create_task(fetcher.watch(gaps.result)), asyncio.create_task(gaps.watch()),
+                asyncio.create_task(reporter.watch())]
     log.info("%s %s gestartet", APP_NAME, VERSION)
     yield
     task.cancel()
@@ -221,7 +224,7 @@ async def tvdb_test(data: dict = Body(...)):
 
 @app.get("/api/gaps")
 async def get_gaps():
-    return gaps.result()
+    return {**gaps.result(), "report_error": reporter.error}
 
 
 @app.get("/api/gaps/progress")

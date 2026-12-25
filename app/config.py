@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Herald"
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 
 
 def _config_dir() -> Path:
@@ -83,7 +83,15 @@ DEFAULT_TEMPLATES = {
 DEFAULTS: dict = {
     "plex": {"url": "", "token": ""},
     "tvdb": {"key": "", "pin": "", "specials": False},  # nur für „Lücken“
-    "sonarr": {"url": "", "key": "", "root": "", "profile": 0},  # fehlende Folgen suchen, nur auf Knopfdruck
+    "sonarr": {                  # fehlende Folgen suchen lassen
+        "url": "", "key": "",
+        "root": "",              # leer = Ordner mit dem Namen der Plex-Bibliothek
+        "profile": 0,            # 0 = das erste
+        "auto": False,           # von selbst melden, sonst nur auf Knopfdruck
+        "hour": 5,               # Stunde der täglichen Suche
+        "per_day": 50,           # höchstens so viele Meldungen in 24 Stunden, 0 = unbegrenzt
+        "german": False,         # nur Folgen mit deutschem Titel von selbst melden
+    },
     "libraries": [],          # Section-Keys, die angekündigt werden
     "interval": 300,          # Sekunden zwischen Prüfungen
     "delay": 120,             # Mindestalter eines Eintrags, damit Plex Metadaten fertig hat
@@ -165,6 +173,8 @@ class SettingsStore:
         data = _merge(DEFAULTS, new)
         data["interval"] = max(30, data["interval"])
         data["delay"] = max(0, data["delay"])
+        data["sonarr"]["hour"] = min(23, max(0, data["sonarr"]["hour"]))
+        data["sonarr"]["per_day"] = max(0, data["sonarr"]["per_day"])
         data["plex"]["url"] = data["plex"]["url"].strip().rstrip("/")
         for kind, tpl in DEFAULT_TEMPLATES.items():
             if not data["templates"][kind].strip():

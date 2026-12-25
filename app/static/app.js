@@ -559,7 +559,7 @@ function sonarrSelects() {
   const fill = (path, rows, cur, empty) => {
     if (cur && !rows.some(([v]) => v === cur)) rows = [[cur, sonarrOpts ? `${cur} (gibt es nicht mehr)` : String(cur)], ...rows];
     const el = $(`[data-path="${path}"]`);
-    el.innerHTML = [[empty, sonarrOpts ? "Bitte wählen" : "Erst verbinden"], ...rows].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+    el.innerHTML = [[empty, empty === 0 ? "Automatisch (das erste)" : "Automatisch (wie die Plex-Bibliothek)"], ...rows].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
     el.value = cur || empty;
   };
   fill("sonarr.root", roots.map((r) => [r, r]), c.root, "");
@@ -616,7 +616,7 @@ function gapState(p) {
   $("#gap-run").disabled = p.running;
   gapBusy = p.running ? p.show || "*" : "";
   $("#gap-state").textContent = p.running ? p.show ? "Plex scannt, dann wird die Serie geprüft …" : `prüft … ${p.done}/${p.total || "?"} Serien`
-    : p.error ? `Fehler: ${p.error}` : gapData?.ts ? `Stand ${fmtTime(gapData.ts)} · ${gapData.libraries.join(", ")}` : "";
+    : p.error ? `Fehler: ${p.error}` : gapData?.report_error ? `Sonarr: ${gapData.report_error}` : gapData?.ts ? `Stand ${fmtTime(gapData.ts)} · ${gapData.libraries.join(", ")}` : "";
 }
 
 function watchGaps() {
