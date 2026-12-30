@@ -15,7 +15,7 @@ from app import sonarr as mod
 from app.config import SettingsStore
 from app.db import DB
 from app.gaps import Gaps
-from app.reporter import DAY, RETRY, Reporter
+from app.reporter import AGAIN, DAY, RETRY, Reporter
 from app.sonarr import Fetcher
 
 
@@ -72,6 +72,28 @@ class Report(unittest.TestCase):
         n = len(self.fake.commands)
         self.tick(NOON + 300)
         self.assertEqual(len(self.fake.commands), n)
+
+    def test_searches_again_after_days_without_find(self):
+        self.tick()
+        self.fake.commands.clear()
+        start = max(r["ts"] for r in self.db.fetch_all())
+        self.db.fetch_done([11])
+        self.assertEqual(self.r.pick(start + AGAIN - 60), [])
+        self.assertEqual(self.r.pick(start + AGAIN + 60), [("7", [22, 21])])
+
+    def test_no_indexer_sends_nothing(self):
+        self.fake.indexers = []
+        self.tick()
+        self.assertEqual(self.sent(), set())
+        self.assertIn("kein Indexer", self.r.error)
+
+    def test_daily_run_with_result_from_older_version(self):
+        raw = json.loads(self.db.cache_get("gaps:result"))
+        del raw["keys"]
+        raw["shows"][0]["library_key"] = "5"
+        self.db.cache_set("gaps:result", json.dumps(raw))
+        self.tick(NOON + DAY)
+        self.assertEqual(self.runs, [["5"]])
 
     def test_limit_takes_newest_first(self):
         self.settings(per_day=1)

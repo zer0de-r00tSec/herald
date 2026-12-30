@@ -589,6 +589,27 @@ async function loadOrders() {
   if (active && !r.error && Object.values(orders).some((o) => !["done", "moved"].includes(o.state))) orderTimer = setTimeout(loadOrders, 15000);
 }
 
+// Weg zu Sonarr prüfen, allgemein oder für eine Folge
+async function sonarrCheck(btn, body, title) {
+  const box = $("#gap-check");
+  box.classList.remove("hidden");
+  box.innerHTML = `<p class="muted">${esc(title)}: wird geprüft … ${body.episode ? "Die Probesuche kann ein paar Minuten dauern." : ""}</p>`;
+  box.scrollIntoView({ block: "center", behavior: "smooth" });
+  await busy(btn, async () => {
+    try {
+      const { steps } = await api("/api/sonarr/check", { method: "POST", body });
+      box.innerHTML = `<p><b>${esc(title)}</b></p><ul>${steps.map((s) => `<li class="${s.ok === true ? "good" : s.ok === false ? "bad" : "note"}">${esc(s.text)}</li>`).join("")}</ul>`;
+    } catch (err) { box.innerHTML = ""; toast(err.message, true); }
+  });
+}
+$("#sonarr-check").addEventListener("click", (e) => sonarrCheck(e.target, {}, "Verbindung zu Sonarr"));
+
+function sonarrInfo() {
+  $("#gap-sonarr").classList.toggle("hidden", !settings.sonarr.key);
+  const n = Object.values(orders).filter((o) => o.state === "wanted").length;
+  $("#gap-sonarr-info").textContent = `Automatisch melden: ${settings.sonarr.auto ? "an" : "aus"}` + (n ? ` · ${nEp(n)} gemeldet, noch nichts gefunden` : "");
+}
+
 function renderGapLibs() {
   const box = $("#gap-libs");
   const shows = libraries.filter((l) => l.type === "show");
@@ -662,7 +683,8 @@ function gapEpisode(r, s, e, state, ign) {
     e.german ? "" : "kein deutscher Titel"].filter(Boolean).join(" · ");
   const o = state === "missing" ? orders[e.id] : null;
   const find = state === "missing" && settings.sonarr.key && !["loading", "done"].includes(o?.state)
-    ? fetchBtn(r, [e], o ? "Nochmal suchen" : "Suchen") : "";
+    ? fetchBtn(r, [e], o ? "Nochmal suchen" : "Suchen")
+      + `<button class="ghost gap-hide" data-why="${esc(e.id)}" data-show="${esc(r.key)}" data-title="${esc(`${r.title} S${epNum(s.season)}E${epNum(e.number)}`)}" title="Prüft jeden Schritt bis zu Sonarr, lädt nichts">Warum?</button>` : "";
   const [cls, text] = o ? [{ done: "ok", problem: "fehler" }[o.state] || "teilweise", o.text] : { missing: ["fehler", "fehlt"], unsure: ["teilweise", e.disk ? "Datei da" : "unsicher"], ok: ["ok", "passt"] }[state];
   const key = `ok:${r.key}:${e.id}`;
   const btn = state === "missing" || !e.id ? "" : `<button class="ghost gap-hide" data-ign="${esc(key)}" title="Die Datei ist richtig: Folge als vorhanden zählen">${ign.has(key) ? "Doch nicht" : "Passt so"}</button>`;
@@ -680,6 +702,7 @@ const GAP_SORT = {
 };
 
 function renderGaps() {
+  sonarrInfo();
   const box = $("#gap-list");
   if (!gapData?.ts) {
     box.innerHTML = `<div class="card muted">Noch nicht gesucht. Die Suche liest nur, an Plex und deinen Dateien ändert sich nichts.</div>`;
@@ -773,6 +796,11 @@ $("#gap-list").addEventListener("click", async (e) => {
       watchGaps();
     } catch (err) { toast(err.message, true); }
     return;
+  }
+  const w = e.target.closest("[data-why]");
+  if (w) {
+    e.preventDefault();
+    return sonarrCheck(w, { show: w.dataset.show, episode: Number(w.dataset.why) }, w.dataset.title);
   }
   const f = e.target.closest("[data-fetch]");
   if (f) {

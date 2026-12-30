@@ -20,6 +20,9 @@ class FakeSonarr:
         self.series, self.eps, self.queue, self.commands = [], {}, [], []
         self.refresh_left = 0
         self.roots = ["/zwischen"]
+        self.indexers = [{"enableAutomaticSearch": True, "supportsSearch": True, "protocol": "usenet"}]
+        self.clients = [{"enable": True, "protocol": "usenet"}]
+        self.releases = []
 
     def add_series(self, path):
         self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path, "monitored": False})
@@ -38,6 +41,10 @@ class FakeSonarr:
             return ok([{"path": r} for r in self.roots])
         if p == "/qualityprofile":
             return ok([{"id": 4, "name": "HD"}])
+        if p in ("/indexer", "/downloadclient", "/health"):
+            return ok({"/indexer": self.indexers, "/downloadclient": self.clients, "/health": []}[p])
+        if p == "/release":
+            return ok(self.releases)
         if p == "/series/editor":
             self.series[0]["monitored"] = body["monitored"]
             return httpx.Response(202, json=[])
@@ -171,6 +178,48 @@ class Search(unittest.TestCase):
         got["shows"][0].update(error="kaputt", seasons=[])   # nicht prüfbar heißt nicht vorhanden
         asyncio.run(self.f.settle(got))
         self.assertEqual(self.on(), {22})
+
+    def test_nothing_is_marked_without_indexer_or_downloader(self):
+        for attr, value, text in (("indexers", [], "Settings → Apps"),
+                                  ("indexers", [{"enableAutomaticSearch": False}], "automatische Suche"),
+                                  ("clients", [{"enable": False}], "kein Downloader aktiv"),
+                                  ("clients", [{"enable": True, "protocol": "torrent"}], "passen nicht")):
+            old = getattr(self.fake, attr)
+            setattr(self.fake, attr, value)
+            with self.assertRaisesRegex(mod.SonarrDown, text):
+                self.search(11)
+            setattr(self.fake, attr, old)
+        self.assertEqual((self.db.fetch_all(), self.fake.series, self.fake.commands), ([], [], []))
+
+    def check(self, episode=0):
+        return asyncio.run(self.f.check(RESULT, "7" if episode else "", episode))
+
+    def test_check_changes_nothing(self):
+        steps = self.check(11)
+        self.assertIn("noch nicht angelegt", steps[-1]["text"])
+        self.assertEqual((self.fake.series, self.fake.commands), ([], []))
+
+    def test_check_explains_rejections(self):
+        self.search(11)
+        self.assertIn("Kein Indexer liefert", self.check(11)[-1]["text"])
+        self.fake.releases = [{"rejected": True, "rejections": ["Sprache"]}, {"rejected": True, "rejections": ["Sprache"]}]
+        last = self.check(11)[-1]
+        self.assertEqual((last["ok"], "Sprache (2×)" in last["text"]), (False, True))
+        self.fake.releases.append({"rejected": False})
+        self.assertTrue(self.check(11)[-1]["ok"])
+        self.fake.queue = [{"episodeId": 1011, "trackedDownloadStatus": "warning", "statusMessages": [{"messages": ["Pfad fehlt"]}]}]
+        self.assertIn("Pfad fehlt", self.check(11)[-1]["text"])
+
+    def test_check_stops_when_down(self):
+        self.f.store.save({"sonarr": {"url": "http://s", "key": "x"}})
+        self.assertEqual([s["ok"] for s in self.check()], [False])
+
+    def test_reason_for_no_connection(self):
+        async def go(url):
+            async with mod.Sonarr(url, "k") as s:
+                await s.call("GET", "/x")
+        with self.assertRaisesRegex(mod.SonarrDown, "läuft der Container"):
+            asyncio.run(go("http://127.0.0.1:9"))
 
     def test_bad_key(self):
         self.f.store.save({"sonarr": {"url": "http://s", "key": "x"}})

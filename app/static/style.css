@@ -194,3 +194,8 @@ table.ph td.kinds{white-space:nowrap;text-align:right;width:120px}
 .gap-group select{padding:5px 8px;font-size:12px}
 .gap-group .gap-show{margin-bottom:10px}
 .gap-season td .gap-hide{display:block;margin-top:6px}
+#gap-check{margin-top:14px;border-top:1px solid var(--line);padding-top:6px}
+#gap-check ul{list-style:none;margin:0;padding:0}
+#gap-check li{padding:4px 0 4px 26px;position:relative;overflow-wrap:anywhere}
+#gap-check li:before{position:absolute;left:4px}
+#gap-check .good:before{content:"✓";color:var(--ok)}#gap-check .bad:before{content:"✗";color:var(--err)}#gap-check .note:before{content:"!";left:8px;color:var(--warn)}

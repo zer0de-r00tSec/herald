@@ -16,6 +16,7 @@ log = logging.getLogger("herald")
 EVERY = 300
 DAY = 24 * 3600
 RETRY = 3600
+AGAIN = 3 * DAY  # ohne Fund nach so langer Zeit noch einmal suchen lassen
 
 
 class Reporter:
@@ -50,7 +51,9 @@ class Reporter:
         if self._due(now, c["hour"]):
             self._search_after = now + RETRY  # bei einem Fehler erst in einer Stunde wieder
             log.info("Lücken: tägliche Suche")
-            if self.gaps.start(self.gaps.result().get("keys")):
+            last = self.gaps.result()   # „keys“ fehlt in Ergebnissen von vor v0.5.0
+            keys = last.get("keys") or sorted({r["library_key"] for r in last["shows"] if r.get("library_key")})
+            if self.gaps.start(keys or None):
                 await self.gaps.task
         await self.report(now)
 
@@ -61,16 +64,20 @@ class Reporter:
         return not last or (today.hour >= hour and datetime.fromtimestamp(last).date() < today.date())
 
     def pick(self, now: float) -> list[tuple[str, list[int]]]:
-        """Neue Meldungen je Serie, Neuestes zuerst. Unsicheres und Ausgeblendetes bleibt außen vor."""
+        """Meldungen je Serie: erst Neues, dann was seit Tagen ohne Fund ist, jeweils Neuestes zuerst.
+        Unsicheres und Ausgeblendetes bleibt außen vor."""
         c, res = self.store.get()["sonarr"], self.gaps.result()
         hidden, sent = set(res["ignored"]), self.db.fetch_all()
         known = {r["episode"] for r in sent}
+        # Sonarr sucht Älteres nicht von selbst noch einmal, es achtet nur auf neu Erscheinendes
+        again = {r["episode"] for r in sent if not r["done"] and now - r["ts"] >= AGAIN}
         found = [(e["aired"], r["key"], e["id"])
                  for r in res["shows"] if not r["error"] and r["tvdb_id"] and r["key"] not in hidden
                  for x in r["seasons"] if f"{r['key']}:{x['season']}" not in hidden
                  for e in x["missing"]
-                 if e["id"] not in known and self._later.get(e["id"], 0) <= now and (e["german"] or not c["german"])]
+                 if (e["id"] not in known or e["id"] in again) and self._later.get(e["id"], 0) <= now and (e["german"] or not c["german"])]
         found.sort(key=lambda f: f[0], reverse=True)
+        found.sort(key=lambda f: f[2] in again)
         if c["per_day"]:
             found = found[:max(0, c["per_day"] - sum(now - r["ts"] < DAY for r in sent))]
         out: dict[str, list[int]] = {}

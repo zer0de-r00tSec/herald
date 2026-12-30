@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
 import time
+from collections import Counter
 from typing import Callable
 
 import httpx
@@ -16,6 +18,7 @@ log = logging.getLogger("herald")
 
 ADD_WAIT = 120  # Sekunden, bis Sonarr die Folgenliste einer neuen Serie geladen haben muss
 POLL = 2.0
+LIVE = 180  # Sekunden für eine Probesuche über alle Indexer
 
 
 class SonarrError(Exception):
@@ -26,12 +29,30 @@ class SonarrDown(SonarrError):
     """Betrifft alle Serien: nicht erreichbar, falscher Key, kein passender Ordner."""
 
 
+def unreachable(e: BaseException) -> str:
+    """Woran es liegt, dass keine Verbindung zustande kommt – Container aus und Firewall sehen verschieden aus."""
+    if isinstance(e, httpx.ConnectTimeout):
+        return "Sonarr antwortet nicht – Firewall/VLAN-Regel, falsche Adresse oder Rechner aus"
+    if isinstance(e, httpx.TimeoutException):
+        return "Sonarr ist verbunden, antwortet aber zu langsam"
+    seen, x = set(), e
+    while x is not None and id(x) not in seen:
+        seen.add(id(x))
+        if isinstance(x, ConnectionRefusedError):
+            return "Sonarr-Adresse lehnt ab – läuft der Container, stimmt der Port?"
+        if isinstance(x, socket.gaierror):
+            return "Sonarr-Adresse unbekannt – Name in der URL prüfen, am besten die IP nehmen"
+        x = x.__cause__ or x.__context__
+    return f"Sonarr nicht erreichbar: {e.__class__.__name__}"
+
+
 class Sonarr:
     def __init__(self, url: str, key: str, transport: httpx.AsyncBaseTransport | None = None):
         if not url.strip() or not key.strip():
             raise SonarrDown("Sonarr-URL und API-Key fehlen (Einstellungen)")
         # wie bei Plex: im LAN meist http oder eigenes Zertifikat
-        self.client = httpx.AsyncClient(base_url=url.strip().rstrip("/") + "/api/v3", timeout=60, verify=False,
+        self.client = httpx.AsyncClient(base_url=url.strip().rstrip("/") + "/api/v3", timeout=httpx.Timeout(60, connect=10),
+                                        verify=False,
                                         headers={"X-Api-Key": key.strip()}, transport=transport)
 
     async def __aenter__(self) -> "Sonarr":
@@ -41,10 +62,12 @@ class Sonarr:
         await self.client.aclose()
 
     async def call(self, method: str, path: str, **kw):
+        began = time.monotonic()
         try:
             r = await self.client.request(method, path, **kw)
         except (httpx.HTTPError, httpx.InvalidURL) as e:
-            raise SonarrDown(f"Sonarr nicht erreichbar: {e.__class__.__name__}") from e
+            raise SonarrDown(unreachable(e)) from e
+        log.debug("Sonarr: %s %s → %d (%d ms)", method, path, r.status_code, 1000 * (time.monotonic() - began))
         if r.status_code in (401, 403):
             raise SonarrDown("Sonarr lehnt den API-Key ab")
         if r.status_code >= 400:
@@ -67,6 +90,22 @@ class Sonarr:
         roots, profiles = await asyncio.gather(self.call("GET", "/rootfolder"), self.call("GET", "/qualityprofile"))
         return {"version": status.get("version", ""), "roots": [r["path"] for r in roots],
                 "profiles": [{"id": p["id"], "name": p["name"]} for p in profiles]}
+
+    async def blockers(self) -> list[str]:
+        """Ohne aktiven Indexer und Downloader nimmt Sonarr jede Suche an, findet aber nie etwas."""
+        indexers, clients = await asyncio.gather(self.call("GET", "/indexer"), self.call("GET", "/downloadclient"))
+        usable = [i for i in indexers if i.get("enableAutomaticSearch") and i.get("supportsSearch", True)]
+        ready = {c.get("protocol") for c in clients if c.get("enable")}
+        out = []
+        if not usable:
+            out.append("In Sonarr ist kein Indexer für die automatische Suche aktiv" if indexers
+                       else "In Sonarr ist kein Indexer eingerichtet (aus Prowlarr kommt er erst, wenn Sonarr dort unter "
+                             "Settings → Apps eingetragen ist)")
+        if not ready:
+            out.append("In Sonarr ist kein Downloader aktiv" if clients else "In Sonarr ist kein Downloader eingerichtet")
+        elif usable and not any(i.get("protocol") in ready for i in usable):
+            out.append("Indexer und Downloader in Sonarr passen nicht zusammen (Usenet und Torrent)")
+        return out
 
     async def watch_series(self, series_id: int) -> None:
         """Mit monitor=none legt Sonarr auch die Serie selbst abgeschaltet an. Spätere Funde lüde es dann nie."""
@@ -161,6 +200,8 @@ class Fetcher:
         async with self.lock, self.client() as sonarr:
             tvdb = int(show["tvdb_id"])
             opts = await sonarr.options()
+            if why := await sonarr.blockers():  # sonst stünde die Folge als „gesucht“ da und nichts käme
+                raise SonarrDown(". ".join(why))
             root = choose_root(opts["roots"], cfg["root"], show.get("library") or "")
             profile = cfg["profile"] or next((p["id"] for p in opts["profiles"]), 0)
             series = await sonarr.series(tvdb)
@@ -184,6 +225,10 @@ class Fetcher:
                 notes.append(f"{n} hat Sonarr schon als Datei.")
             if n := sum(e["id"] in queue and not e.get("hasFile") for e in hits):
                 notes.append(f"{n} lädt bereits.")
+            for e in hits:
+                log.debug("Sonarr: %s S%02dE%02d (TheTVDB %s) ist Sonarr-Folge %s, überwacht %s, Datei %s, in der Warteschlange %s",
+                          show["title"], e["seasonNumber"], e.get("episodeNumber") or 0, e["tvdbId"], e["id"],
+                          *("ja" if x else "nein" for x in (e.get("monitored"), e.get("hasFile"), e["id"] in queue)))
             if todo:
                 # überwacht: Findet die Suche jetzt nichts, greift Sonarr später von selbst zu
                 await sonarr.call("PUT", "/episode/monitor",
@@ -208,6 +253,94 @@ class Fetcher:
         msg = " ".join([head, *notes])
         log.info("Sonarr: %s", msg)
         return msg
+
+    async def check(self, result: dict, show_key: str = "", episode: int = 0) -> list[dict]:
+        """Den Weg zu Sonarr Schritt für Schritt prüfen, mit `episode` bis zur Probesuche. Lädt nichts, ändert nichts."""
+        steps: list[dict] = []
+
+        def step(ok: bool | None, text: str) -> None:
+            steps.append({"ok": ok, "text": text})
+            log.info("Sonarr-Prüfung: %s %s", {True: "ok –", False: "FEHLER –", None: "Hinweis –"}[ok], text)
+
+        try:
+            await self._check(step, result, show_key, episode)
+        except SonarrError as e:
+            step(False, str(e))
+        return steps
+
+    async def _check(self, step: Callable[[bool | None, str], None], result: dict, show_key: str, episode: int) -> None:
+        cfg = self.store.get()["sonarr"]
+        async with self.client() as sonarr:
+            opts = await sonarr.options()
+            step(True, f"Sonarr {opts['version']} antwortet, der API-Key stimmt")
+            why = await sonarr.blockers()
+            for w in why:
+                step(False, w)
+            if not why:
+                step(True, "Indexer und Downloader sind aktiv")
+            for h in await sonarr.call("GET", "/health"):
+                step(False if h.get("type") == "error" else None, f"Sonarr meldet: {h.get('message', '')}")
+            show = next((r for r in result["shows"] if r["key"] == show_key), None)
+            root = ""
+            try:
+                root = choose_root(opts["roots"], cfg["root"], (show or {}).get("library") or "Serien")
+                bad = next((r for r in await sonarr.call("GET", "/rootfolder") if r["path"] == root), None)
+                if not bad:
+                    step(False, f"Den Ordner {root} gibt es in Sonarr nicht mehr")
+                else:
+                    step(bool(bad.get("accessible", True)), f"Ordner {root}"
+                         + ("" if bad.get("accessible", True) else " ist für Sonarr nicht erreichbar"))
+            except SonarrDown as e:
+                step(None if len(opts["roots"]) > 1 and not show else False, str(e))
+            if cfg["auto"]:
+                now = time.time()
+                n = sum(now - r["ts"] < 86400 for r in self.db.fetch_all())
+                limit = f" von höchstens {cfg['per_day']}" if cfg["per_day"] else ""
+                full = bool(cfg["per_day"]) and n >= cfg["per_day"]
+                step(None if full else True, f"Automatisch melden ist an, {n}{limit} Folgen in den letzten 24 Stunden gemeldet")
+            else:
+                step(None, "Automatisch melden ist aus, es geht nur raus, was du mit „Suchen“ anstößt")
+            if show and episode:
+                await self._check_episode(step, sonarr, show, episode, root)
+
+    async def _check_episode(self, step: Callable[[bool | None, str], None], sonarr: Sonarr, show: dict, episode: int,
+                             root: str) -> None:
+        order = next((r for r in self.db.fetch_all() if r["episode"] == episode), None)
+        step(True if order else None, "Gemeldet am " + time.strftime("%d.%m. um %H:%M", time.localtime(order["ts"]))
+             if order else "Diese Folge hat Herald noch nicht an Sonarr gemeldet")
+        series = await sonarr.series(int(show["tvdb_id"])) if show.get("tvdb_id") else None
+        if not series:
+            step(None, f"{show['title']} ist in Sonarr noch nicht angelegt, das macht Herald beim Melden")
+            return
+        inside = not root or in_folder(series.get("path") or "", root)
+        on = bool(series.get("monitored"))  # vor dem Melden aus ist normal, Herald schaltet dann ein
+        step(False if not inside or (order and not on) else on or None,
+             f"{show['title']} liegt in Sonarr unter {series.get('path')}, überwacht: {'ja' if on else 'nein'}"
+             + ("" if inside else f". Erwartet wird {root}, so meldet die Automatik die Serie nicht"))
+        ep = next((e for e in await sonarr.episodes(series["id"]) if e.get("tvdbId") == episode), None)
+        if not ep:
+            step(False, "Sonarr kennt diese Folge nicht (andere TheTVDB-ID). In Sonarr bei der Serie „Refresh & Scan“ drücken")
+            return
+        name = f"S{ep['seasonNumber']:02d}E{ep.get('episodeNumber') or 0:02d}"
+        if ep.get("hasFile"):
+            step(True, f"{name} ist geladen und liegt bei Sonarr. Fehlt sie in Plex, hängt es danach (Umwandeln, Einsortieren)")
+            return
+        step(True if ep.get("monitored") else None if not order else False,
+             f"{name} ist Sonarr-Folge {ep['id']}, überwacht: {'ja' if ep.get('monitored') else 'nein'}")
+        if q := (await sonarr.queue()).get(ep["id"]):
+            msgs = [m for s in q.get("statusMessages") or [] for m in s.get("messages") or []]
+            step(q.get("trackedDownloadStatus") not in ("warning", "error"),
+                 f"{name} ist in der Warteschlange: " + (q.get("errorMessage") or next(iter(msgs), "") or q.get("status") or "?"))
+            return
+        found = await sonarr.call("GET", "/release", params={"episodeId": ep["id"]}, timeout=LIVE)
+        good = [r for r in found if not r.get("rejected")]
+        if not found:
+            step(False, f"Probesuche: Kein Indexer liefert etwas zu {name}")
+        elif good:
+            step(True, f"Probesuche: {len(found)} Treffer, {len(good)} brauchbar. „Suchen“ sollte die Folge laden")
+        else:
+            top = Counter(x for r in found for x in r.get("rejections") or []).most_common(3)
+            step(False, f"Probesuche: {len(found)} Treffer, alle abgelehnt. Gründe: " + "; ".join(f"{t} ({n}×)" for t, n in top))
 
     async def settle(self, result: dict) -> None:
         """Folge ist in Plex, egal woher: nicht weiter überwachen und den Auftrag vergessen.

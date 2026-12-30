@@ -274,6 +274,12 @@ async def sonarr_search(data: dict = Body(...)):
         _fail(str(e))
 
 
+@app.post("/api/sonarr/check")
+async def sonarr_check(data: dict = Body(default={})):
+    ep = data.get("episode")
+    return {"steps": await fetcher.check(gaps.result(), str(data.get("show") or ""), ep if isinstance(ep, int) else 0)}
+
+
 @app.get("/api/sonarr/orders")
 async def sonarr_orders():
     cfg = store.get()["sonarr"]

@@ -160,6 +160,11 @@ Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für all
 - Als Ordner einen **Zwischenordner** nehmen, nicht die Plex-Bibliothek. Mit *Automatisch* nimmt Herald den Root Folder, der wie
   die Plex-Bibliothek heißt, sonst `Serien`, sonst den einzigen.
 - Führt Sonarr die Serie schon woanders, meldet die Automatik sie nicht und zeigt den Grund. Der Knopf *Suchen* warnt nur.
+- Ohne aktiven Indexer und Downloader in Sonarr meldet Herald nichts und zeigt den Grund. Sonst stünden Folgen als *gesucht* da,
+  ohne dass je etwas käme.
+- Wurde nach drei Tagen nichts gefunden, lässt die Automatik noch einmal suchen (zählt zum Tageslimit).
+- **Es kommt nichts an?** *Sonarr prüfen* geht den Weg Schritt für Schritt durch: erreichbar, Key, Indexer, Downloader, Ordner.
+  *Warum?* an einer Folge prüft zusätzlich die Serie und Folge in Sonarr und macht eine Probesuche, ohne etwas zu laden.
 - Fehlt eine Staffel ganz, sucht Sonarr nach der ganzen Staffel (auch als Paket), sonst Folge für Folge.
 - Der Stand (gesucht, lädt, geladen, hängt) steht in der Liste. Umwandeln und Einsortieren macht Herald nicht.
 
