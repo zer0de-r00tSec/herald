@@ -152,6 +152,8 @@ Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für all
 
 - Mit **Lücken automatisch an Sonarr melden** geht das von selbst: Herald prüft einmal am Tag alles und meldet, was sicher
   fehlt. Neuestes zuerst, höchstens 50 Folgen am Tag (einstellbar). Standard ist aus.
+  Jede Folge kostet in der Regel Anfragen bei jedem Indexer; hat ein Indexer ein Tageslimit, den Wert senken.
+  Hat Sonarr alle Indexer nach Fehlern gesperrt, wartet Herald.
 - Nur Folgen, die als **fehlt** dastehen, gehen an Sonarr, nie *unsicher*, *Datei da* oder Ausgeblendetes. Zugeordnet wird über die
   TheTVDB-Folgen-ID, abweichende Nummern in deinen Dateien spielen keine Rolle.
 - Kennt Sonarr die Serie nicht, legt Herald sie an, ohne sonst etwas zu überwachen. Überwacht werden nur die gesuchten Folgen:

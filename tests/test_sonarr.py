@@ -20,6 +20,7 @@ class FakeSonarr:
         self.series, self.eps, self.queue, self.commands = [], {}, [], []
         self.refresh_left = 0
         self.roots = ["/zwischen"]
+        self.health: list = []
         self.indexers = [{"enableAutomaticSearch": True, "supportsSearch": True, "protocol": "usenet"}]
         self.clients = [{"enable": True, "protocol": "usenet"}]
         self.releases = []
@@ -42,7 +43,7 @@ class FakeSonarr:
         if p == "/qualityprofile":
             return ok([{"id": 4, "name": "HD"}])
         if p in ("/indexer", "/downloadclient", "/health"):
-            return ok({"/indexer": self.indexers, "/downloadclient": self.clients, "/health": []}[p])
+            return ok({"/indexer": self.indexers, "/downloadclient": self.clients, "/health": self.health}[p])
         if p == "/release":
             return ok(self.releases)
         if p == "/series/editor":

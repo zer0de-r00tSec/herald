@@ -134,6 +134,15 @@ class Report(unittest.TestCase):
         self.tick(NOON + 300)
         self.assertEqual((self.r.error, self.sent()), ("", {11, 21, 22}))
 
+    def test_locked_indexers(self):
+        self.fake.health = [{"source": "IndexerStatusCheck", "type": "error", "message": "All indexers are unavailable"}]
+        self.tick()
+        self.assertEqual((self.sent(), self.fake.commands), (set(), []))
+        self.assertIn("gesperrt", self.r.error)
+        self.fake.health[0]["type"] = "warning"    # nur einer gesperrt: die anderen suchen weiter
+        self.tick(NOON + 300)
+        self.assertEqual((self.r.error, self.sent()), ("", {11, 21, 22}))
+
 
 if __name__ == "__main__":
     unittest.main()

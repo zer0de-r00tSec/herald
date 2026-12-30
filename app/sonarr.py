@@ -107,6 +107,13 @@ class Sonarr:
             out.append("Indexer und Downloader in Sonarr passen nicht zusammen (Usenet und Torrent)")
         return out
 
+    async def locked(self) -> str:
+        """Sonarr sperrt einen Indexer nach Fehlern (z. B. Anfragelimit) eine Weile. Sind alle gesperrt, verpufft jede Suche."""
+        for h in await self.call("GET", "/health"):
+            if h.get("type") == "error" and h.get("source") in ("IndexerStatusCheck", "IndexerLongTermStatusCheck"):
+                return "Sonarr hat nach Fehlern alle Indexer vorübergehend gesperrt, zum Beispiel weil ein Anfragelimit erreicht ist"
+        return ""
+
     async def watch_series(self, series_id: int) -> None:
         """Mit monitor=none legt Sonarr auch die Serie selbst abgeschaltet an. Spätere Funde lüde es dann nie."""
         await self.call("PUT", "/series/editor", json={"seriesIds": [series_id], "monitored": True})
@@ -202,6 +209,8 @@ class Fetcher:
             opts = await sonarr.options()
             if why := await sonarr.blockers():  # sonst stünde die Folge als „gesucht“ da und nichts käme
                 raise SonarrDown(". ".join(why))
+            if locked := await sonarr.locked():
+                raise SonarrDown(locked)
             root = choose_root(opts["roots"], cfg["root"], show.get("library") or "")
             profile = cfg["profile"] or next((p["id"] for p in opts["profiles"]), 0)
             series = await sonarr.series(tvdb)
