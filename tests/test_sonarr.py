@@ -25,6 +25,7 @@ class FakeSonarr:
         self.clients = [{"enable": True, "protocol": "usenet"}]
         self.releases = []
         self.files: list = []
+        self.disk = {"/zwischen/Test/": {"files": [{"name": "a.mkv"}]}, "/zwischen/": {"directories": [{"name": "Test"}]}}
         self.collected: set = set()  # Dateien, die weg sind, was Sonarr erst beim Scan merkt
 
     def add_series(self, path):
@@ -80,6 +81,8 @@ class FakeSonarr:
         if p == "/episode":
             ids = req.url.params.get_list("episodeIds")
             return ok([e for i, e in self.eps.items() if not ids or str(i) in ids])
+        if p == "/filesystem":
+            return ok(self.disk.get(req.url.params["path"], {"files": [], "directories": []}))
         if p == "/episodefile":
             return ok([{"id": 9, "path": "/zwischen/Test/a.mkv"}])
         if p == "/manualimport":
@@ -214,6 +217,19 @@ class Search(unittest.TestCase):
         self.search(21)
         self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1021]}])
         self.assertEqual(self.db.fetch_all()[0]["done"], 0)
+
+    def test_empty_root_keeps_ghost_files(self):
+        self.search(21)
+        self.fake.eps[1021]["hasFile"] = True
+        self.fake.commands = []
+        self.fake.disk = {"/zwischen/": {"directories": [{"name": "Andere"}]}}
+        self.assertIn("Refresh & Scan", self.check(21)[-1]["text"])
+        self.fake.disk = {}
+        last = self.check(21)[-1]
+        self.assertEqual((last["ok"], "/zwischen/platzhalter.txt" in last["text"]), (False, True))
+        with self.assertRaisesRegex(SonarrError, "ganz leer"):
+            self.search(21)
+        self.assertEqual(self.fake.commands, [])
 
     def test_series_switched_off_by_hand_stays_off(self):
         self.fake.add_series("/zwischen/Test")

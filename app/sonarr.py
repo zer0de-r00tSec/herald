@@ -139,6 +139,23 @@ class Sonarr:
         rows = await self.call("GET", "/episodefile", params={"seriesId": ep["seriesId"]})
         return next((f.get("path") or "" for f in rows if f.get("id") == ep.get("episodeFileId")), "")
 
+    async def ghost(self, path: str) -> str:
+        """Sonarr führt eine Datei, die es nicht mehr gibt? Dann der Grund, sonst leer.
+        Ist der Root Folder ganz leer, bricht Sonarr den Scan ab und behält alle alten Einträge."""
+        if not path.startswith("/"):
+            return ""
+        folder, _, name = path.rpartition("/")
+        seen = await self.call("GET", "/filesystem", params={"path": folder + "/", "includeFiles": "true"})
+        if any(f.get("name") == name for f in seen.get("files") or []):
+            return ""
+        root = next((r["path"].rstrip("/") for r in await self.call("GET", "/rootfolder") if in_folder(path, r["path"])), "")
+        top = await self.call("GET", "/filesystem", params={"path": root + "/", "includeFiles": "true"}) if root else {}
+        if root and not top.get("files") and not top.get("directories"):
+            return (f"Die Datei ist weg, Sonarr merkt es aber nicht: Der Ordner {root} ist ganz leer, dann bricht Sonarr den Scan "
+                    f"zur Sicherheit ab. Einmal eine kleine Datei hineinlegen, zum Beispiel {root}/platzhalter.txt, und liegen "
+                    "lassen. Danach „Neu prüfen“")
+        return "Die Datei ist weg, Sonarr führt sie aber noch. In Sonarr bei der Serie „Refresh & Scan“ drücken"
+
     async def add(self, tvdb_id: int, root: str, profile: int) -> dict:
         """Serie anlegen, ohne dass Sonarr von sich aus etwas überwacht oder lädt."""
         found = await self.call("GET", "/series/lookup", params={"term": f"tvdb:{tvdb_id}"})
@@ -250,6 +267,8 @@ class Fetcher:
                 notes.append(f"{n} kennt Sonarr nicht.")
             if n := sum(bool(e.get("hasFile")) for e in hits):
                 where = await sonarr.file_path(next(e for e in hits if e.get("hasFile")))
+                if why := await sonarr.ghost(where):
+                    raise SonarrError(why)
                 notes.append(f"{n} hat Sonarr schon als Datei" + (f", zum Beispiel {where}." if where else "."))
             if n := sum(e["id"] in queue and not e.get("hasFile") for e in hits):
                 notes.append(f"{n} lädt bereits.")
@@ -358,8 +377,12 @@ class Fetcher:
             return
         name = f"S{ep['seasonNumber']:02d}E{ep.get('episodeNumber') or 0:02d}"
         if ep.get("hasFile"):
-            step(None, f"{name} ist geladen, die Datei liegt noch bei Sonarr und wurde nicht abgeholt: "
-                 + (await sonarr.file_path(ep) or series.get("path") or "?"))
+            path = await sonarr.file_path(ep)
+            if why := await sonarr.ghost(path):
+                step(False, f"{name}: {why}")
+            else:
+                step(None, f"{name} ist geladen, die Datei liegt noch bei Sonarr und wurde nicht abgeholt: "
+                     + (path or series.get("path") or "?"))
             return
         q = (await sonarr.queue()).get(ep["id"])
         if (had or (order and order["done"])) and not q:
