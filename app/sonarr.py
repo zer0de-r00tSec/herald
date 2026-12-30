@@ -194,6 +194,7 @@ def wanted_of(result: dict, show_key: str, ids: list[int]) -> tuple[dict, list[i
 class Fetcher:
     def __init__(self, store: SettingsStore, db: DB, transport: httpx.AsyncBaseTransport | None = None):
         self.store, self.db, self.transport = store, db, transport
+        self._adopted: set[str] = set()  # Downloads, deren Import schon angestoßen oder verworfen wurde
         self.lock = asyncio.Lock()  # zwei Klicks dürfen dieselbe Serie nicht doppelt anlegen
 
     def client(self) -> Sonarr:
@@ -369,6 +370,32 @@ class Fetcher:
                 await sonarr.call("PUT", "/episode/monitor", json={"episodeIds": on, "monitored": False})
         self.db.fetch_drop([r["episode"] for r in gone])
 
+    async def adopt(self) -> None:
+        """Fertige Downloads einsortieren lassen, die Sonarr nur wegen des Seriennamens festhält.
+        Heißt das Release anders als die Serie in Sonarr, erkennt Sonarr sie nur an der TheTVDB-ID und importiert nicht selbst.
+        Nur für Folgen, die Herald beauftragt hat, und nur wenn Sonarr darin genau diese Folge erkennt und nichts einwendet."""
+        mine = {r["sonarr_id"] for r in self.db.fetch_all() if not r["done"]}
+        async with self.client() as sonarr:
+            for ep, q in (await sonarr.queue()).items():
+                did = q.get("downloadId") or ""
+                msgs = " ".join(m for s in q.get("statusMessages") or [] for m in s.get("messages") or [])
+                if (ep not in mine or not did or did in self._adopted or q.get("status") != "completed"
+                        or q.get("trackedDownloadState") != "importBlocked" or "matched to series by ID" not in msgs):
+                    continue
+                self._adopted.add(did)
+                name = q.get("title") or did
+                files = await sonarr.call("GET", "/manualimport", params={"downloadId": did, "filterExistingFiles": "true"}, timeout=LIVE)
+                f = files[0] if len(files) == 1 else {}
+                why = "; ".join(r.get("reason", "") for r in f.get("rejections") or [])
+                if not f or why or (f.get("series") or {}).get("id") != q.get("seriesId") or [e["id"] for e in f.get("episodes") or []] != [ep]:
+                    log.warning("Sonarr: %s bitte von Hand importieren (Activity → Queue): %s", name,
+                                why or ("Folge nicht eindeutig" if f else f"{len(files)} Dateien statt einer"))
+                    continue
+                keep = ("path", "folderName", "quality", "languages", "releaseGroup", "indexerFlags", "releaseType")
+                await sonarr.call("POST", "/command", json={"name": "ManualImport", "importMode": "auto", "files": [
+                    {**{k: f[k] for k in keep if k in f}, "seriesId": q["seriesId"], "episodeIds": [ep], "downloadId": did}]})
+                log.info("Sonarr: Import angestoßen für %s (Serie nur an der ID erkannt)", name)
+
     async def orders(self) -> dict[int, dict]:
         """Stand je beauftragter Folge, Schlüssel ist die TheTVDB-Folgen-ID."""
         rows = self.db.fetch_all()
@@ -416,6 +443,7 @@ class Fetcher:
                 continue
             try:
                 await self.settle(result())
+                await self.adopt()
                 await self.orders()
             except SonarrError as e:
                 log.warning("%s", e)

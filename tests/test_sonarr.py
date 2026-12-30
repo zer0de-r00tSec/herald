@@ -24,6 +24,7 @@ class FakeSonarr:
         self.indexers = [{"enableAutomaticSearch": True, "supportsSearch": True, "protocol": "usenet"}]
         self.clients = [{"enable": True, "protocol": "usenet"}]
         self.releases = []
+        self.files: list = []
 
     def add_series(self, path):
         self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path, "monitored": False})
@@ -71,6 +72,8 @@ class FakeSonarr:
         if p == "/episode":
             ids = req.url.params.get_list("episodeIds")
             return ok([e for i, e in self.eps.items() if not ids or str(i) in ids])
+        if p == "/manualimport":
+            return ok(self.files)
         if p == "/queue/details":
             return ok(self.queue)
         return httpx.Response(404)
@@ -102,6 +105,29 @@ class Search(unittest.TestCase):
 
     def on(self):
         return {e["tvdbId"] for e in self.fake.eps.values() if e["monitored"]}
+
+    def test_import_when_only_the_id_matched(self):
+        self.search(11)
+        stuck = {"episodeId": 1011, "seriesId": 1, "downloadId": "d1", "title": "Anders.S01E01", "status": "completed",
+                 "trackedDownloadState": "importBlocked", "trackedDownloadStatus": "warning", "statusMessages": [
+                     {"messages": ["Found matching series via grab history, but release was matched to series by ID."]}]}
+        good = {"path": "/dl/a.mkv", "series": {"id": 1}, "episodes": [{"id": 1011}], "rejections": [], "quality": {"q": 1}}
+
+        def run(q, files):
+            self.fake.queue, self.fake.files, self.fake.commands = [q], files, []
+            self.f._adopted.clear()
+            asyncio.run(self.f.adopt())
+            return self.fake.commands
+        sent, = run(stuck, [good])
+        self.assertEqual((sent["name"], sent["files"]), ("ManualImport", [
+            {"path": "/dl/a.mkv", "quality": {"q": 1}, "seriesId": 1, "episodeIds": [1011], "downloadId": "d1"}]))
+        asyncio.run(self.f.adopt())
+        self.assertEqual(len(self.fake.commands), 1)                                    # nur einmal je Download
+        self.assertEqual(run(stuck, [{**good, "episodes": [{"id": 1012}]}]), [])        # andere Folge
+        self.assertEqual(run(stuck, [{**good, "rejections": [{"reason": "Sample"}]}]), [])
+        self.assertEqual(run(stuck, [good, good]), [])
+        self.assertEqual(run({**stuck, "episodeId": 1012}, [good]), [])                 # nicht von Herald beauftragt
+        self.assertEqual(run({**stuck, "statusMessages": [{"messages": ["No files found"]}]}, [good]), [])
 
     def test_new_series_loads_nothing_by_itself(self):
         self.search(11)
