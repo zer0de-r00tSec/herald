@@ -18,6 +18,7 @@ log = logging.getLogger("herald")
 
 ADD_WAIT = 120  # Sekunden, bis Sonarr die Folgenliste einer neuen Serie geladen haben muss
 POLL = 2.0
+RESCAN_WAIT = 30  # Sekunden, die Sonarr für den Blick in einen Serienordner bekommt
 LIVE = 180  # Sekunden für eine Probesuche über alle Indexer
 
 
@@ -125,6 +126,14 @@ class Sonarr:
     async def episodes(self, series_id: int) -> list[dict]:
         return await self.call("GET", "/episode", params={"seriesId": series_id})
 
+    async def rescan(self, series_id: int) -> None:
+        """Sonarr merkt erst beim nächsten Blick in den Ordner, dass eine Datei abgeholt wurde. Hier sofort nachsehen lassen."""
+        cmd = await self.call("POST", "/command", json={"name": "RescanSeries", "seriesId": series_id})
+        end = time.monotonic() + RESCAN_WAIT
+        while cmd.get("status") in ("queued", "started") and time.monotonic() < end:
+            await asyncio.sleep(POLL)
+            cmd = await self.call("GET", f"/command/{cmd['id']}")
+
     async def add(self, tvdb_id: int, root: str, profile: int) -> dict:
         """Serie anlegen, ohne dass Sonarr von sich aus etwas überwacht oder lädt."""
         found = await self.call("GET", "/series/lookup", params={"term": f"tvdb:{tvdb_id}"})
@@ -225,6 +234,9 @@ class Fetcher:
                                       f"erwartet wird {root}. Pfad in Sonarr ändern.")
                 notes.append(f"Achtung: Sonarr führt die Serie schon unter {series.get('path')}, dort landen die Folgen.")
             episodes = await sonarr.episodes(series["id"])
+            if any(e.get("hasFile") and e.get("tvdbId") in ids for e in episodes):  # vielleicht längst abgeholt
+                await sonarr.rescan(series["id"])
+                episodes = await sonarr.episodes(series["id"])
             known = {e["tvdbId"]: e for e in episodes if e.get("tvdbId")}
             queue = await sonarr.queue()
             hits = [known[i] for i in ids if i in known]
@@ -265,7 +277,7 @@ class Fetcher:
         return msg
 
     async def check(self, result: dict, show_key: str = "", episode: int = 0) -> list[dict]:
-        """Den Weg zu Sonarr Schritt für Schritt prüfen, mit `episode` bis zur Probesuche. Lädt nichts, ändert nichts."""
+        """Den Weg zu Sonarr Schritt für Schritt prüfen, mit `episode` bis zur Probesuche. Lädt nichts, meldet nichts."""
         steps: list[dict] = []
 
         def step(ok: bool | None, text: str) -> None:
@@ -327,17 +339,29 @@ class Fetcher:
         step(False if not inside or (order and not on) else on or None,
              f"{show['title']} liegt in Sonarr unter {series.get('path')}, überwacht: {'ja' if on else 'nein'}"
              + ("" if inside else f". Erwartet wird {root}, so meldet die Automatik die Serie nicht"))
-        ep = next((e for e in await sonarr.episodes(series["id"]) if e.get("tvdbId") == episode), None)
+        async def find() -> dict | None:
+            return next((e for e in await sonarr.episodes(series["id"]) if e.get("tvdbId") == episode), None)
+
+        ep = await find()
+        had = bool(ep and ep.get("hasFile"))
+        if had:
+            await sonarr.rescan(series["id"])
+            ep = await find()
         if not ep:
             step(False, "Sonarr kennt diese Folge nicht (andere TheTVDB-ID). In Sonarr bei der Serie „Refresh & Scan“ drücken")
             return
         name = f"S{ep['seasonNumber']:02d}E{ep.get('episodeNumber') or 0:02d}"
         if ep.get("hasFile"):
-            step(True, f"{name} ist geladen und liegt bei Sonarr. Fehlt sie in Plex, hängt es danach (Umwandeln, Einsortieren)")
+            step(None, f"{name} ist geladen, die Datei liegt aber noch bei Sonarr unter {series.get('path')}. Sie wurde noch nicht abgeholt")
+            return
+        q = (await sonarr.queue()).get(ep["id"])
+        if (had or (order and order["done"])) and not q:
+            step(True, f"{name} hat Sonarr geladen, die Datei ist dort schon abgeholt. Der leere Ordner ist richtig so")
+            step(None, "Fehlt die Folge in Plex, hängt es beim Umwandeln oder Einsortieren. Ist die Datei weg, lädt „Suchen“ sie neu")
             return
         step(True if ep.get("monitored") else None if not order else False,
              f"{name} ist Sonarr-Folge {ep['id']}, überwacht: {'ja' if ep.get('monitored') else 'nein'}")
-        if q := (await sonarr.queue()).get(ep["id"]):
+        if q:
             msgs = [m for s in q.get("statusMessages") or [] for m in s.get("messages") or []]
             step(q.get("trackedDownloadStatus") not in ("warning", "error"),
                  f"{name} ist in der Warteschlange: " + (q.get("errorMessage") or next(iter(msgs), "") or q.get("status") or "?"))
@@ -396,6 +420,19 @@ class Fetcher:
                     {**{k: f[k] for k in keep if k in f}, "seriesId": q["seriesId"], "episodeIds": [ep], "downloadId": did}]})
                 log.info("Sonarr: Import angestoßen für %s (Serie nur an der ID erkannt)", name)
 
+    async def collected(self) -> None:
+        """Bei geladenen Folgen nachsehen lassen, ob die Datei noch bei Sonarr liegt. Erst danach geht „Suchen“ wieder."""
+        ids = [r["sonarr_id"] for r in self.db.fetch_all() if r["done"]]
+        if not ids:
+            return
+        async with self.client() as sonarr:
+            here = set()
+            for i in range(0, len(ids), 100):
+                got = await sonarr.call("GET", "/episode", params=[("episodeIds", x) for x in ids[i:i + 100]])
+                here |= {e["seriesId"] for e in got if e.get("hasFile")}
+            for sid in sorted(here):
+                await sonarr.rescan(sid)
+
     async def orders(self) -> dict[int, dict]:
         """Stand je beauftragter Folge, Schlüssel ist die TheTVDB-Folgen-ID."""
         rows = self.db.fetch_all()
@@ -429,7 +466,7 @@ class Fetcher:
             elif files.get(r["sonarr_id"]):
                 out[r["episode"]] = {"state": "done", "text": "geladen", "why": ""}
             elif r["done"]:  # Datei liegt nicht mehr bei Sonarr, z. B. schon verschoben
-                out[r["episode"]] = {"state": "moved", "text": "war geladen", "why": ""}
+                out[r["episode"]] = {"state": "moved", "text": "geladen, abgeholt", "why": ""}
             elif r["sonarr_id"] in files:
                 out[r["episode"]] = {"state": "wanted", "text": "gesucht", "why": ""}
         return out
@@ -444,6 +481,7 @@ class Fetcher:
             try:
                 await self.settle(result())
                 await self.adopt()
+                await self.collected()
                 await self.orders()
             except SonarrError as e:
                 log.warning("%s", e)

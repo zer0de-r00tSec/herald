@@ -169,6 +169,8 @@ Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für all
 - Wurde nach drei Tagen nichts gefunden, lässt die Automatik noch einmal suchen (zählt zum Tageslimit).
 - **Es kommt nichts an?** *Sonarr prüfen* geht den Weg Schritt für Schritt durch: erreichbar, Key, Indexer, Downloader, Ordner.
   *Warum?* an einer Folge prüft zusätzlich die Serie und Folge in Sonarr und macht eine Probesuche, ohne etwas zu laden.
+- Holt ein anderes Programm die Datei aus dem Zwischenordner, merkt Sonarr das erst beim nächsten Scan. Herald lässt Sonarr bei
+  geladenen Folgen deshalb alle fünf Minuten nachsehen. Danach steht dort *geladen, abgeholt*, und *Suchen* lädt die Folge bei Bedarf neu.
 - Fehlt eine Staffel ganz, sucht Sonarr nach der ganzen Staffel (auch als Paket), sonst Folge für Folge.
 - Der Stand (gesucht, lädt, geladen, hängt) steht in der Liste. Umwandeln und Einsortieren macht Herald nicht.
 

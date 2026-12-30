@@ -25,10 +25,11 @@ class FakeSonarr:
         self.clients = [{"enable": True, "protocol": "usenet"}]
         self.releases = []
         self.files: list = []
+        self.collected: set = set()  # Dateien, die weg sind, was Sonarr erst beim Scan merkt
 
     def add_series(self, path):
         self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path, "monitored": False})
-        self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
+        self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seriesId": 1, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
                     for t in (11, 12, 13, 21, 22)}
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -62,7 +63,14 @@ class FakeSonarr:
         if p == "/command" and m == "GET":
             self.refresh_left -= 1
             return ok([{"name": "RefreshSeries", "status": "started" if self.refresh_left > 0 else "completed"}])
+        if p == "/command/5":
+            for i in self.collected:
+                self.eps[i]["hasFile"] = False
+            return ok({"id": 5, "status": "completed"})
         if p == "/command":
+            if body["name"] == "RescanSeries":
+                self.rescans = getattr(self, "rescans", 0) + 1
+                return httpx.Response(201, json={"id": 5, "status": "queued"})
             self.commands.append(body)
             return httpx.Response(201, json={})
         if p == "/episode/monitor":
@@ -180,6 +188,28 @@ class Search(unittest.TestCase):
         self.fake.eps[1021]["hasFile"] = False  # verschoben
         self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "moved")
         self.assertEqual(self.on(), {22})
+
+    def test_collected_file_can_be_searched_again(self):
+        self.search(21)
+        self.fake.eps[1021]["hasFile"] = True
+        self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "done")
+        self.assertIn("noch bei Sonarr", self.check(21)[-1]["text"])
+        asyncio.run(self.f.collected())
+        self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "done")   # Datei ist wirklich noch da
+        self.fake.collected = {1021}
+        self.assertIn("schon abgeholt", self.check(21)[-2]["text"])
+        self.assertIn("schon abgeholt", self.check(21)[-2]["text"])           # auch wenn Sonarr es schon weiß
+        self.fake.eps[1021]["hasFile"] = True
+        asyncio.run(self.f.collected())
+        self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "moved")
+        n = self.fake.rescans
+        asyncio.run(self.f.collected())
+        self.assertEqual(self.fake.rescans, n)                                # nichts mehr nachzusehen
+        self.fake.eps[1021]["hasFile"] = True
+        self.fake.commands = []
+        self.search(21)
+        self.assertEqual(self.fake.commands, [{"name": "EpisodeSearch", "episodeIds": [1021]}])
+        self.assertEqual(self.db.fetch_all()[0]["done"], 0)
 
     def test_series_switched_off_by_hand_stays_off(self):
         self.fake.add_series("/zwischen/Test")
