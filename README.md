@@ -160,7 +160,7 @@ Danach hat jede fehlende Folge einen Knopf *Suchen*, jede Staffel einen für all
   Taucht eine erst später auf, lädt Sonarr sie dann. Ist sie geladen oder auf anderem Weg in Plex angekommen, schaltet Herald
   die Überwachung wieder ab.
 - Heißt ein Release anders als die Serie in Sonarr, erkennt Sonarr sie nur an der TheTVDB-ID und importiert nicht selbst. Hat
-  Herald die Folge beauftragt und erkennt Sonarr in der Datei genau diese Folge, stößt Herald den Import innerhalb von etwa fünf Minuten an.
+  Herald die Folge beauftragt und erkennt Sonarr in der Datei genau diese Folge, stößt Herald den Import innerhalb von etwa einer Minute an.
 - Als Ordner einen **Zwischenordner** nehmen, nicht die Plex-Bibliothek. Mit *Automatisch* nimmt Herald den Root Folder, der wie
   die Plex-Bibliothek heißt, sonst `Serien`, sonst den einzigen.
 - Führt Sonarr die Serie schon woanders, meldet die Automatik sie nicht und zeigt den Grund. Der Knopf *Suchen* warnt nur.

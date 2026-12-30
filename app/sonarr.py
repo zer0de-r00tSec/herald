@@ -188,6 +188,13 @@ class Sonarr:
         return {q["episodeId"]: q for q in rows if q.get("episodeId")}
 
 
+def only_by_id(q: dict) -> bool:
+    """Fertig geladen, aber Sonarr hält den Import an, weil es die Serie nur an der TheTVDB-ID erkannt hat."""
+    msgs = " ".join(m for s in q.get("statusMessages") or [] for m in s.get("messages") or [])
+    return (q.get("status") == "completed" and q.get("trackedDownloadState") == "importBlocked"
+            and "matched to series by ID" in msgs)
+
+
 def in_folder(path: str, root: str) -> bool:
     root = root.rstrip("/\\")
     return path.startswith((root + "/", root + "\\"))
@@ -225,7 +232,7 @@ def wanted_of(result: dict, show_key: str, ids: list[int]) -> tuple[dict, list[i
 class Fetcher:
     def __init__(self, store: SettingsStore, db: DB, transport: httpx.AsyncBaseTransport | None = None):
         self.store, self.db, self.transport = store, db, transport
-        self._adopted: set[str] = set()  # Downloads, deren Import schon angestoßen oder verworfen wurde
+        self._adopted: dict[str, dict] = {}  # Download -> Versuche, Zeit und Grund, falls der Import nicht geht
         self.lock = asyncio.Lock()  # zwei Klicks dürfen dieselbe Serie nicht doppelt anlegen
 
     def client(self) -> Sonarr:
@@ -432,18 +439,17 @@ class Fetcher:
         async with self.client() as sonarr:
             for ep, q in (await sonarr.queue()).items():
                 did = q.get("downloadId") or ""
-                msgs = " ".join(m for s in q.get("statusMessages") or [] for m in s.get("messages") or [])
-                if (ep not in mine or not did or did in self._adopted or q.get("status") != "completed"
-                        or q.get("trackedDownloadState") != "importBlocked" or "matched to series by ID" not in msgs):
+                past = self._adopted.get(did, {"n": 0, "at": 0.0, "why": ""})
+                if ep not in mine or not did or not only_by_id(q) or past["n"] >= 3 or time.monotonic() < past["at"]:
                     continue
-                self._adopted.add(did)
+                mark = self._adopted[did] = {"n": past["n"] + 1, "at": time.monotonic() + 600, "why": ""}
                 name = q.get("title") or did
                 files = await sonarr.call("GET", "/manualimport", params={"downloadId": did, "filterExistingFiles": "true"}, timeout=LIVE)
                 f = files[0] if len(files) == 1 else {}
                 why = "; ".join(r.get("reason", "") for r in f.get("rejections") or [])
                 if not f or why or (f.get("series") or {}).get("id") != q.get("seriesId") or [e["id"] for e in f.get("episodes") or []] != [ep]:
-                    log.warning("Sonarr: %s bitte von Hand importieren (Activity → Queue): %s", name,
-                                why or ("Folge nicht eindeutig" if f else f"{len(files)} Dateien statt einer"))
+                    mark["why"] = why or ("Folge nicht eindeutig" if f else f"{len(files)} Dateien statt einer")
+                    log.warning("Sonarr: %s bitte von Hand importieren (Activity → Queue): %s", name, mark["why"])
                     continue
                 keep = ("path", "folderName", "quality", "languages", "releaseGroup", "indexerFlags", "releaseType")
                 await sonarr.call("POST", "/command", json={"name": "ManualImport", "importMode": "auto", "files": [
@@ -490,6 +496,12 @@ class Fetcher:
                 bad = q.get("trackedDownloadStatus") in ("warning", "error")
                 why = q.get("errorMessage") or next(
                     (m for s in q.get("statusMessages") or [] for m in s.get("messages") or []), "")
+                tried = self._adopted.get(q.get("downloadId") or "", {})
+                if not r["done"] and only_by_id(q) and not tried.get("why") and tried.get("n", 0) < 3:
+                    out[r["episode"]] = {"state": "loading", "text": "wird importiert", "why": ""}
+                    continue
+                if tried.get("why"):
+                    why = f"Bitte in Sonarr von Hand importieren (Activity → Queue): {tried['why']}"
                 pct = f" {round(100 * (1 - left / size))} %" if size else ""
                 out[r["episode"]] = {"state": "problem" if bad else "loading",
                                      "text": "hängt" if bad else f"lädt{pct}", "why": why}
@@ -503,14 +515,18 @@ class Fetcher:
 
     async def watch(self, result: Callable[[], dict], every: int = 300) -> None:
         """Offene Aufträge auch ohne geöffnete WebGUI verfolgen."""
-        wait = 15  # nach dem Start gleich einmal nachsehen
+        full = time.monotonic()  # nach dem Start gleich einmal alles nachsehen
         while True:
-            await asyncio.sleep(wait)
-            wait = every
+            await asyncio.sleep(min(every, 30))
             c = self.store.get()["sonarr"]
             if not c["url"] or not c["key"] or not self.db.fetch_all():
                 continue
             try:
+                if time.monotonic() < full:  # dazwischen nur fertige Downloads annehmen
+                    if any(not r["done"] for r in self.db.fetch_all()):
+                        await self.adopt()
+                    continue
+                full = time.monotonic() + every
                 await self.settle(result())
                 await self.adopt()
                 await self.collected()

@@ -135,9 +135,20 @@ class Search(unittest.TestCase):
         self.assertEqual((sent["name"], sent["files"]), ("ManualImport", [
             {"path": "/dl/a.mkv", "quality": {"q": 1}, "seriesId": 1, "episodeIds": [1011], "downloadId": "d1"}]))
         asyncio.run(self.f.adopt())
-        self.assertEqual(len(self.fake.commands), 1)                                    # nur einmal je Download
+        self.assertEqual(len(self.fake.commands), 1)                                    # nicht sofort noch einmal
+        self.assertEqual(asyncio.run(self.f.orders())[11]["text"], "wird importiert")
+        self.fake.queue = [{**stuck, "downloadId": "d2"}]                               # dieselbe Folge neu geladen
+        asyncio.run(self.f.adopt())
+        self.assertEqual(len(self.fake.commands), 2)
+        for _ in range(5):
+            self.f._adopted["d2"]["at"] = 0
+            asyncio.run(self.f.adopt())
+        self.assertEqual(len(self.fake.commands), 4)                                    # höchstens drei Versuche
+        self.assertEqual(asyncio.run(self.f.orders())[11]["text"], "hängt")
         self.assertEqual(run(stuck, [{**good, "episodes": [{"id": 1012}]}]), [])        # andere Folge
         self.assertEqual(run(stuck, [{**good, "rejections": [{"reason": "Sample"}]}]), [])
+        o = asyncio.run(self.f.orders())[11]
+        self.assertEqual((o["text"], "Sample" in o["why"]), ("hängt", True))
         self.assertEqual(run(stuck, [good, good]), [])
         self.assertEqual(run({**stuck, "episodeId": 1012}, [good]), [])                 # nicht von Herald beauftragt
         self.assertEqual(run({**stuck, "statusMessages": [{"messages": ["No files found"]}]}, [good]), [])
