@@ -6,12 +6,13 @@ import base64
 import copy
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .announcer import Announcer
@@ -80,10 +81,19 @@ def _fail(msg: str, code: int = 400):
 # ------------------------------------------------------------------ Seiten
 @app.get("/", include_in_schema=False)
 async def index():
-    return FileResponse(STATIC / "index.html")
+    # Version an den Adressen: Nach einem Update holt der Browser Skript und Stil neu
+    html = re.sub(r'(/static/[\w.-]+)"', rf'\1?v={VERSION}"', (STATIC / "index.html").read_text("utf-8"))
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+class Static(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        r = super().file_response(*args, **kwargs)
+        r.headers["Cache-Control"] = "no-cache"   # immer nachfragen, unverändert = 304
+        return r
+
+
+app.mount("/static", Static(directory=STATIC), name="static")
 
 
 @app.get("/healthz", include_in_schema=False)
