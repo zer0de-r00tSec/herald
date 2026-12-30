@@ -586,7 +586,7 @@ async function loadOrders() {
   if (r.error) toast(r.error, true);
   else if (changed && !orderBusy) renderGaps();
   const active = $("#tab-gaps").classList.contains("active");
-  if (active && !r.error && Object.values(orders).some((o) => !["done", "moved"].includes(o.state))) orderTimer = setTimeout(loadOrders, 15000);
+  if (active && !r.error && Object.values(orders).some((o) => o.state !== "moved")) orderTimer = setTimeout(loadOrders, 15000);
 }
 
 // Weg zu Sonarr prüfen, allgemein oder für eine Folge
@@ -601,6 +601,7 @@ async function sonarrCheck(btn, body, title) {
       box.innerHTML = `<p><b>${esc(title)}</b></p><ul>${steps.map((s) => `<li class="${s.ok === true ? "good" : s.ok === false ? "bad" : "note"}">${esc(s.text)}</li>`).join("")}</ul>`;
     } catch (err) { box.innerHTML = ""; toast(err.message, true); }
   });
+  if (body.episode) loadOrders();
 }
 $("#sonarr-check").addEventListener("click", (e) => sonarrCheck(e.target, {}, "Verbindung zu Sonarr"));
 
@@ -682,7 +683,7 @@ function gapEpisode(r, s, e, state, ign) {
   const info = [e.absolute ? `absolut ${e.absolute}` : "", e.aired ? new Date(e.aired + "T12:00").toLocaleDateString("de-DE") : "",
     e.german ? "" : "kein deutscher Titel"].filter(Boolean).join(" · ");
   const o = state === "missing" ? orders[e.id] : null;
-  const find = state === "missing" && settings.sonarr.key && !["loading", "done"].includes(o?.state)
+  const find = state === "missing" && settings.sonarr.key && o?.state !== "loading"
     ? fetchBtn(r, [e], o ? "Nochmal suchen" : "Suchen")
       + `<button class="ghost gap-hide" data-why="${esc(e.id)}" data-show="${esc(r.key)}" data-title="${esc(`${r.title} S${epNum(s.season)}E${epNum(e.number)}`)}" title="Prüft jeden Schritt bis zu Sonarr, lädt nichts">Warum?</button>` : "";
   const [cls, text] = o ? [{ done: "ok", problem: "fehler" }[o.state] || "teilweise", o.text] : { missing: ["fehler", "fehlt"], unsure: ["teilweise", e.disk ? "Datei da" : "unsicher"], ok: ["ok", "passt"] }[state];
@@ -794,6 +795,7 @@ $("#gap-list").addEventListener("click", async (e) => {
       gapState({ running: true, done: 0, total: 1, show: re.dataset.recheck });
       renderGaps();
       watchGaps();
+      loadOrders();
     } catch (err) { toast(err.message, true); }
     return;
   }

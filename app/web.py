@@ -249,6 +249,12 @@ async def gaps_run(data: dict = Body(default={})):
     libs = data.get("libraries")
     started = gaps.start([str(k) for k in libs] if isinstance(libs, list) else None, bool(data.get("fresh")),
                          str(data.get("show") or ""))
+    cfg = store.get()["sonarr"]
+    if started and data.get("show") and cfg["url"] and cfg["key"]:
+        try:  # „Neu prüfen“ gilt auch für den Stand in Sonarr
+            await fetcher.collected(str(data["show"]))
+        except SonarrError as e:
+            log.warning("%s", e)
     return {"ok": True, "message": "Suche gestartet." if started else "Suche läuft bereits."}
 
 

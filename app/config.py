@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Herald"
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 
 
 def _config_dir() -> Path:

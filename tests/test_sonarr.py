@@ -29,7 +29,7 @@ class FakeSonarr:
 
     def add_series(self, path):
         self.series.append({"id": 1, "tvdbId": 100, "title": "Test", "path": path, "monitored": False})
-        self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seriesId": 1, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
+        self.eps = {t + 1000: {"id": t + 1000, "tvdbId": t, "seriesId": 1, "episodeFileId": 9, "seasonNumber": t // 10, "hasFile": False, "monitored": False}
                     for t in (11, 12, 13, 21, 22)}
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -80,6 +80,8 @@ class FakeSonarr:
         if p == "/episode":
             ids = req.url.params.get_list("episodeIds")
             return ok([e for i, e in self.eps.items() if not ids or str(i) in ids])
+        if p == "/episodefile":
+            return ok([{"id": 9, "path": "/zwischen/Test/a.mkv"}])
         if p == "/manualimport":
             return ok(self.files)
         if p == "/queue/details":
@@ -193,7 +195,9 @@ class Search(unittest.TestCase):
         self.search(21)
         self.fake.eps[1021]["hasFile"] = True
         self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "done")
-        self.assertIn("noch bei Sonarr", self.check(21)[-1]["text"])
+        self.assertIn("/zwischen/Test/a.mkv", self.check(21)[-1]["text"])
+        self.assertIn("/zwischen/Test/a.mkv", self.search(21))
+        asyncio.run(self.f.collected("andere"))
         asyncio.run(self.f.collected())
         self.assertEqual(asyncio.run(self.f.orders())[21]["state"], "done")   # Datei ist wirklich noch da
         self.fake.collected = {1021}

@@ -134,6 +134,11 @@ class Sonarr:
             await asyncio.sleep(POLL)
             cmd = await self.call("GET", f"/command/{cmd['id']}")
 
+    async def file_path(self, ep: dict) -> str:
+        """Wo Sonarr die Datei einer Folge sieht."""
+        rows = await self.call("GET", "/episodefile", params={"seriesId": ep["seriesId"]})
+        return next((f.get("path") or "" for f in rows if f.get("id") == ep.get("episodeFileId")), "")
+
     async def add(self, tvdb_id: int, root: str, profile: int) -> dict:
         """Serie anlegen, ohne dass Sonarr von sich aus etwas überwacht oder lädt."""
         found = await self.call("GET", "/series/lookup", params={"term": f"tvdb:{tvdb_id}"})
@@ -244,7 +249,8 @@ class Fetcher:
             if n := len(ids) - len(hits):
                 notes.append(f"{n} kennt Sonarr nicht.")
             if n := sum(bool(e.get("hasFile")) for e in hits):
-                notes.append(f"{n} hat Sonarr schon als Datei.")
+                where = await sonarr.file_path(next(e for e in hits if e.get("hasFile")))
+                notes.append(f"{n} hat Sonarr schon als Datei" + (f", zum Beispiel {where}." if where else "."))
             if n := sum(e["id"] in queue and not e.get("hasFile") for e in hits):
                 notes.append(f"{n} lädt bereits.")
             for e in hits:
@@ -352,7 +358,8 @@ class Fetcher:
             return
         name = f"S{ep['seasonNumber']:02d}E{ep.get('episodeNumber') or 0:02d}"
         if ep.get("hasFile"):
-            step(None, f"{name} ist geladen, die Datei liegt aber noch bei Sonarr unter {series.get('path')}. Sie wurde noch nicht abgeholt")
+            step(None, f"{name} ist geladen, die Datei liegt noch bei Sonarr und wurde nicht abgeholt: "
+                 + (await sonarr.file_path(ep) or series.get("path") or "?"))
             return
         q = (await sonarr.queue()).get(ep["id"])
         if (had or (order and order["done"])) and not q:
@@ -420,9 +427,9 @@ class Fetcher:
                     {**{k: f[k] for k in keep if k in f}, "seriesId": q["seriesId"], "episodeIds": [ep], "downloadId": did}]})
                 log.info("Sonarr: Import angestoßen für %s (Serie nur an der ID erkannt)", name)
 
-    async def collected(self) -> None:
+    async def collected(self, show: str = "") -> None:
         """Bei geladenen Folgen nachsehen lassen, ob die Datei noch bei Sonarr liegt. Erst danach geht „Suchen“ wieder."""
-        ids = [r["sonarr_id"] for r in self.db.fetch_all() if r["done"]]
+        ids = [r["sonarr_id"] for r in self.db.fetch_all() if r["done"] and show in ("", r["show"])]
         if not ids:
             return
         async with self.client() as sonarr:
@@ -473,8 +480,10 @@ class Fetcher:
 
     async def watch(self, result: Callable[[], dict], every: int = 300) -> None:
         """Offene Aufträge auch ohne geöffnete WebGUI verfolgen."""
+        wait = 15  # nach dem Start gleich einmal nachsehen
         while True:
-            await asyncio.sleep(every)
+            await asyncio.sleep(wait)
+            wait = every
             c = self.store.get()["sonarr"]
             if not c["url"] or not c["key"] or not self.db.fetch_all():
                 continue
